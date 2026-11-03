@@ -616,6 +616,64 @@ test("a request releases its concurrency slot during retry backoff", async () =>
   }
 });
 
+test("catalog, issue, and Agile operations share one client's request limit", async () => {
+  let active = 0;
+  let maximumActive = 0;
+  let calls = 0;
+  let releaseGate!: () => void;
+  let notifyFourStarted!: () => void;
+  let notifyFifthStarted!: () => void;
+  const gate = new Promise<void>(resolve => { releaseGate = resolve; });
+  const fourStarted = new Promise<void>(resolve => { notifyFourStarted = resolve; });
+  const fifthStarted = new Promise<void>(resolve => { notifyFifthStarted = resolve; });
+  const client = jira();
+  const restore = replaceFetch(async url => {
+    calls += 1;
+    active += 1;
+    maximumActive = Math.max(maximumActive, active);
+    if (calls === 4) notifyFourStarted();
+    if (calls === 5) notifyFifthStarted();
+    try {
+      await gate;
+      if (url.pathname.endsWith("/project")) return new Response("[]", { headers: { "content-type": "application/json" } });
+      if (url.pathname.endsWith("/search")) {
+        return new Response(JSON.stringify({ startAt: 0, total: 0, issues: [] }), {
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.pathname.endsWith("/board")) {
+        return new Response(JSON.stringify({ startAt: 0, isLast: true, values: [] }), {
+          headers: { "content-type": "application/json" },
+        });
+      }
+      throw new Error(`Unexpected Jira path: ${url.pathname}`);
+    } finally {
+      active -= 1;
+    }
+  });
+  const requests = [
+    client.listProjects(inputSchemas.jira_list_projects.parse({}), options),
+    client.searchIssues(inputSchemas.jira_search_issues.parse({ jql: "project = SIMPL" }), options),
+    client.listBoards(inputSchemas.jira_list_boards.parse({}), options),
+    client.listProjects(inputSchemas.jira_list_projects.parse({}), options),
+    client.searchIssues(inputSchemas.jira_search_issues.parse({ jql: "project = SIMPL" }), options),
+  ];
+  try {
+    await fourStarted;
+    assert.equal(calls, 4);
+    assert.equal(maximumActive, 4);
+    releaseGate();
+    await fifthStarted;
+    await Promise.all(requests);
+    assert.equal(calls, 5);
+    assert.equal(maximumActive, 4);
+  } finally {
+    releaseGate();
+    await Promise.allSettled(requests);
+    restore();
+  }
+});
+
 test("redirects, malformed JSON, and oversized Jira responses fail safely", async () => {
   const cases: Array<{ response: () => Response; expected: JiraFailureKind }> = [
     { response: () => new Response("", { status: 302, headers: { location: "https://other.example.com/" } }), expected: "unexpected_response" },

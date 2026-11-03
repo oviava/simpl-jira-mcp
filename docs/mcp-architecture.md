@@ -2,7 +2,7 @@
 
 Designed on 2 October 2026 for the functionality in the [implementation plan](mcp-implementation-plan.md). This document and its [TypeScript contract sketches](architecture/README.md) remain the design baseline. The runtime registers 22 read-only tools: the nine primary reads, issue and comment recovery, Agile reads, metadata preparation, and supporting reads. Mutations are not implemented pending a designated test issue. The attachment-byte reader is implemented but remains unadvertised pending live content-route compatibility evidence.
 
-Use a concrete Jira client behind the official MCP SDK's named tools. The client owns Jira paths, authentication, response parsing, pagination, and operation policy. The SDK adapter owns tool registration and protocol results. This keeps a normal call trace within `server.ts`, `jira.ts`, and the shared schemas.
+Use a concrete Jira client behind the official MCP SDK's named tools. The client owns Jira paths, authentication, response parsing, pagination, and operation policy. The SDK adapter owns tool registration and protocol results. A call passes through the client facade to a Jira resource operation, which uses the shared transport and response helpers.
 
 ## Caller workflow
 
@@ -32,26 +32,49 @@ The runtime pins `@modelcontextprotocol/server` 2.2.0, `@modelcontextprotocol/cl
 
 ## Module ownership
 
-Keep the initial runtime at the four modules already proposed in the plan:
+Keep the MCP adapter separate from Jira integration, and group Jira operations by the resources and policies they own. The original single-file client grew to more than 1,500 lines. It now has the following structure without changing its public imports or method signatures:
 
 ```text
 src/
-  index.ts       Environment parsing, process lifecycle, serveStdio factory
-  schemas.ts     Tool schemas, domain output schemas, inferred semantic types
-  jira.ts        Concrete JiraClient, private wire schemas, requests and operation policy
-  server.ts      Named registrations, annotations, MCP result and error encoding
+  index.ts                 Environment parsing, process lifecycle, serveStdio factory
+  schemas.ts               Tool schemas, domain output schemas, inferred semantic types
+  server.ts                Named registrations, annotations, MCP result and error encoding
+  jira.ts                  Public JiraClient facade and compatible exports
+  jira/
+    core.ts                Configuration, shared types, JiraError, internal JiraContext
+    transport.ts           URL roots, authentication, concurrency, retries, cancellation
+    bodies.ts              Bounded JSON and attachment response readers
+    response.ts            Upstream validation, pagination, packing, text windows
+    issue-projection.ts    Field selection, omissions, links, changelog mapping
+    issues.ts              Search, issue detail, field recovery, remote links
+    activity.ts            Comments, bounded comment recovery, worklogs
+    catalogs.ts            Access, projects, fields, users, filters, dashboards
+    metadata.ts            Create/edit metadata, transitions, field metadata mapping
+    agile.ts               Boards, board issues, sprints
+    attachments.ts         Attachment lookup, trusted URLs, verified text/image content
 test/
-  jira.test.ts   Actual client calls against a fake HTTP service
-  server.test.ts Official MCP client against the child process over stdio
+  jira.test.ts             Public client calls with mocked Jira fetches
+  server.test.ts           Official MCP client against the child process over stdio
+  fixtures/                Mock Jira fetches loaded by the child process
 ```
 
 `index.ts` validates configuration once. The runtime deliberately tightens the design's HTTP-or-HTTPS allowance to HTTPS only because it sends a bearer token. It rejects URLs with userinfo, query, or fragment, preserves an installation path, and rejects missing credentials or an invalid write flag. In the current release, exact `true` is rejected while writes are unimplemented; after the write gate passes, exact `true` will enable them and unset or `false` will disable them. `server.ts` receives the client and a boolean, rather than reading the environment itself.
 
-`schemas.ts` owns public input and output schemas. Handlers use inferred output types, including branded keys and IDs. The handwritten result types in the architecture sketch are design targets; implementation replaces them with schema-inferred types rather than maintaining parallel declarations. Jira wire schemas remain private to `jira.ts`, beside the operations that understand them.
+`schemas.ts` owns public input and output schemas. Handlers use inferred output types, including branded keys and IDs. The handwritten result types in the architecture sketch are design targets; implementation replaces them with schema-inferred types rather than maintaining parallel declarations. Jira response validation and mappings remain internal to `jira/`, beside the operations that understand them.
 
-`jira.ts` completes operations behind named methods. `getAccess` aggregates identity, version, and correctly scoped permissions. `getProject` composes project collections. A write method checks its own permissions and metadata before dispatch. Callers do not assemble a write from separate check, prepare, and execute methods.
+`jira.ts` preserves the caller's API, including `JiraClient`, `JiraError`, `readConfig`, and the existing exported types. Its explicit method forwarders keep operation logic out of the facade while preserving ordinary class methods. Resource modules never import the facade. `core.ts` defines the single `JiraError` constructor, so errors remain compatible with existing `instanceof` checks.
 
-`server.ts` adapts these methods to MCP. Its delegation adds protocol validation, descriptions, annotations, error conversion, and final result measurement. It adds no second service layer. Split either large module by Jira knowledge, such as Agile or mutations, only when concrete implementation size calls for it. Move an operation's private schemas with its methods.
+Each client constructs exactly one `JiraTransport`. Every resource operation receives that same instance through the internal `JiraContext` contract. The transport owns the token and limiter; resource modules do not construct transports or call `fetch`. Response-body consumption stays inside the concurrency permit, and retry backoff releases it. Attachment URL trust checks remain in `attachments.ts` before authenticated content retrieval.
+
+Resource functions complete operations behind the named client methods. `getAccess` aggregates identity, version, and correctly scoped permissions. `getProject` composes project collections. A future write method must check its own permissions and metadata before dispatch. Callers do not assemble a write from separate check, prepare, and execute methods.
+
+`server.ts` adapts these methods to MCP. Its delegation adds protocol validation, descriptions, annotations, error conversion, and final result measurement. It adds no second service layer. This organization accepts a small compatibility facade in exchange for unchanged callers. A file per tool would scatter shared resource knowledge, while extracting helpers alone would leave the endpoint operations concentrated in one large file. No repository layer, plugin registry, or inheritance hierarchy is needed.
+
+### Adding an operation
+
+Add its input/output contract to `schemas.ts`, implement the complete operation in the matching resource module, and add an explicit `JiraClient` method. Keep operation-specific parsing and constants with that resource. Use `response.ts` for shared paging and result limits, and `transport.ts` for HTTP policy. Add a new resource module only when its responsibilities do not fit an existing group. Register the tool in `server.ts` only after its release gate passes.
+
+Keep behavioral tests against the public client rather than moving assertions to internal helper tests. `npm test` builds the runtime and tests, then exercises client behavior and both modern and legacy MCP stdio paths with mocked Jira responses. The mixed-resource regression checks that catalog, issue, and Agile operations share one four-request limit. `npm run check:architecture` checks the staged contracts and documentation; it does not replace compilation or runtime tests. Neither command establishes live Jira compatibility.
 
 ```mermaid
 sequenceDiagram

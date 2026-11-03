@@ -12,7 +12,7 @@ The read-only server registers 22 tools for issue research, Agile boards and spr
 
 - [Jira capability report](docs/jira-capability-report.md) records access checked on 2 October 2026.
 - [MCP implementation plan](docs/mcp-implementation-plan.md) defines the tool groups and their acceptance gates.
-- [MCP architecture](docs/mcp-architecture.md) defines module ownership, request limits, and result contracts.
+- [MCP architecture](docs/mcp-architecture.md) defines request limits and result contracts. Its [module ownership guide](docs/mcp-architecture.md#module-ownership) maps the source files and explains where new operations belong.
 - [Architecture sketches](docs/architecture/README.md) record the domain schemas and SDK contract.
 - [Implementation tasks](docs/implementation-tasks.md) tracks the planned functionality.
 - [Discovery evidence](docs/jira-discovery-evidence.json) records request outcomes without issue text or account identities.
