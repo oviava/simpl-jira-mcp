@@ -14,6 +14,18 @@ const readAnnotations = {
   idempotentHint: true,
   openWorldHint: true,
 } as const;
+const createAnnotations = {
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: false,
+  openWorldHint: true,
+} as const;
+const mutationAnnotations = {
+  readOnlyHint: false,
+  destructiveHint: true,
+  idempotentHint: false,
+  openWorldHint: true,
+} as const;
 
 type HandlerContext = { mcpReq: { signal: AbortSignal } };
 function textResult(text: string, structuredContent?: Record<string, unknown>): CallToolResult {
@@ -56,7 +68,7 @@ function toolHandler<I, O extends object>(
       return textResult(summary(output), output as Record<string, unknown>);
     } catch (error) {
       if (context.mcpReq.signal.aborted) throw error;
-      if (deadline.aborted) {
+      if (deadline.aborted && !(error instanceof JiraError && error.failure.kind === "unknown_outcome")) {
         return errorResult(new JiraError({ kind: "timeout", message: "The Jira operation exceeded its 60-second deadline." }));
       }
       return errorResult(error);
@@ -64,17 +76,23 @@ function toolHandler<I, O extends object>(
   };
 }
 
-function toolConfig<K extends ToolName>(name: K, description: string) {
+function toolConfig<K extends ToolName>(
+  name: K,
+  description: string,
+  annotations: typeof readAnnotations | typeof createAnnotations | typeof mutationAnnotations = readAnnotations,
+) {
   return {
     description,
     inputSchema: inputSchemas[name],
     outputSchema: outputSchemas[name],
-    annotations: readAnnotations,
+    annotations,
   };
 }
 
 export function createServer(jira: JiraClient, writesEnabled: boolean): McpServer {
-  if (writesEnabled) throw new Error("Write tools are not implemented in this release. Set JIRA_ENABLE_WRITES=false.");
+  if (writesEnabled !== jira.writesEnabled) {
+    throw new Error("The server write setting must match the Jira client configuration.");
+  }
 
   const server = new McpServer({ name: "jira-mcp", version: "1.0.0" }, {
     capabilities: { tools: {} },
@@ -150,6 +168,24 @@ export function createServer(jira: JiraClient, writesEnabled: boolean): McpServe
   server.registerTool("jira_list_attachments", toolConfig("jira_list_attachments", "List attachment metadata for an issue. The server does not download attachment bytes."), toolHandler(
     (input: ToolInput<"jira_list_attachments">, options) => jira.listAttachments(input, options),
     output => `Returned ${output.data.returnedCount} attachments.`));
+
+  if (writesEnabled) {
+    server.registerTool("jira_create_issue", toolConfig("jira_create_issue", "Create one issue using current project and issue-type field metadata.", createAnnotations), toolHandler(
+      (input: ToolInput<"jira_create_issue">, options) => jira.createIssue(input, options),
+      output => `${output.data.outcome === "confirmed" ? "Created" : "Creation outcome unknown"} issue${output.data.issueKey === undefined ? "." : ` ${output.data.issueKey}.`}`));
+    server.registerTool("jira_update_issue", toolConfig("jira_update_issue", "Update only selected fields after checking the current issue revision and edit metadata.", mutationAnnotations), toolHandler(
+      (input: ToolInput<"jira_update_issue">, options) => jira.updateIssue(input, options),
+      output => `${output.data.outcome === "confirmed" ? "Updated" : "Update outcome unknown"} issue ${output.data.issueKey}.`));
+    server.registerTool("jira_assign_issue", toolConfig("jira_assign_issue", "Assign or unassign one issue after resolving and verifying the current Jira user identity.", mutationAnnotations), toolHandler(
+      (input: ToolInput<"jira_assign_issue">, options) => jira.assignIssue(input, options),
+      output => `${output.data.outcome === "confirmed" ? "Assigned" : "Assignment outcome unknown"} issue ${output.data.issueKey}.`));
+    server.registerTool("jira_add_comment", toolConfig("jira_add_comment", "Add one native Jira wiki-text comment with verified native-user mentions and read it back.", createAnnotations), toolHandler(
+      (input: ToolInput<"jira_add_comment">, options) => jira.addComment(input, options),
+      output => `${output.data.outcome === "confirmed" ? "Added" : "Comment outcome unknown"} comment on issue ${output.data.issueKey}.`));
+    server.registerTool("jira_transition_issue", toolConfig("jira_transition_issue", "Run one caller-selected transition currently available to this issue, using current transition field metadata.", mutationAnnotations), toolHandler(
+      (input: ToolInput<"jira_transition_issue">, options) => jira.transitionIssue(input, options),
+      output => `${output.data.outcome === "confirmed" ? "Transitioned" : "Transition outcome unknown"} issue ${output.data.issueKey}.`));
+  }
 
   return server;
 }

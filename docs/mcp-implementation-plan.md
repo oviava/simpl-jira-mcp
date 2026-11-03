@@ -4,11 +4,13 @@ Implementation plan based on the [live capability report](jira-capability-report
 
 ## Implementation status
 
-The registered read-only catalog contains 22 tools in `src/`: the nine primary research tools, two recovery reads, four Agile reads, three metadata-preparation reads, and four supporting reads. The strict build, fake-Jira client tests, modern and legacy official-client stdio tests, and repository architecture check pass. Jira live acceptance has not been run. The attachment-byte reader is implemented and synthetically tested but not registered; its live content-route compatibility gate remains open. Basic writes require a designated test issue before implementation and acceptance, and the current server rejects `JIRA_ENABLE_WRITES=true`.
+The read-only catalog contains 22 tools in `src/`: the nine primary research tools, two recovery reads, four Agile reads, three metadata-preparation reads, and four supporting reads. Five narrow [write tools](writes.md) require `JIRA_ENABLE_WRITES=true`. The attachment-byte reader is implemented and synthetically tested but not registered; its live content-route compatibility gate remains open. The user authorized live mutation acceptance on one Bug, Task, Epic, and Story in the selected SIMPL project. Issue-link writes remain deferred.
+
+[Write acceptance evidence](write-acceptance.md) records the completed live checks and the observed transition-comment limitation. The final regression suite passes 65 tests, including the strict build and modern/legacy stdio paths.
 
 Build a local stdio MCP server for individual use, using TypeScript 7, Node.js 24 LTS, and the official TypeScript SDK v2. Start with verified Jira reads. Add explicitly enabled write tools after testing them on a designated Jira test issue. Read the Jira base URL from `JIRA_URL` and the user's PAT from `JIRA_KEY`. The [implementation tasks](implementation-tasks.md) track the functionality to deliver.
 
-The [architecture](mcp-architecture.md) refines this plan into module ownership and [TypeScript contracts](architecture/README.md). It adds paged array catalogs, recoverable large-value reads, concrete request budgets, and distinct acknowledged and uncertain write outcomes. The registered read groups now have a runtime; writes and attachment-byte advertisement still require their separate acceptance evidence.
+The [architecture](mcp-architecture.md) describes module ownership. Its [TypeScript sketches](architecture/README.md) are historical references; runtime schemas define the current contract. The implementation adds paged array catalogs, recoverable large-value reads, concrete request budgets, and explicit uncertain write outcomes. Attachment-byte advertisement still requires separate acceptance evidence.
 
 ## Scope and design decision
 
@@ -79,7 +81,7 @@ The verified read groups below are implemented and covered by synthetic Jira res
 | --- | --- | --- |
 | Agile reads | Implemented: `jira_list_boards`, `jira_get_board`, `jira_list_board_issues`, `jira_list_sprints` | Board and sprint APIs succeeded. Preserve Agile `isLast` semantics and do not assume every board supports sprints. |
 | Write preparation | Implemented: `jira_get_create_metadata`, `jira_get_edit_metadata`, `jira_find_assignable_users` | Needed to supply mandatory custom fields and avoid invalid updates. Read all metadata pages needed for the chosen issue type. |
-| Basic writes | Gated: `jira_create_issue`, `jira_update_issue`, `jira_add_comment`, `jira_assign_issue`, `jira_transition_issue`, `jira_link_issues` | The repository requires a designated test issue or project before write implementation and acceptance. Read back every successful effect. |
+| Basic writes | Opt-in: `jira_create_issue`, `jira_update_issue`, `jira_add_comment`, `jira_assign_issue`, `jira_transition_issue` | Read current metadata, submit once, and read back the effect. Issue-link writes remain deferred. |
 | Additional reads | Implemented: `jira_list_worklogs`, `jira_list_favourite_filters`, `jira_list_dashboards` | Endpoints responded successfully but are not required for the first issue-research workflow. |
 | Attachment reads | Metadata implemented: `jira_list_attachments`; byte reader implemented but unadvertised: `jira_read_attachment` | Synthetic checks cover same-origin URLs under the configured installation path, manual redirects, an allowlisted MIME set, signatures, UTF-8, and the 128 KiB limit. Verify the live content route and access behavior before advertising it. |
 | Additional writes | Attachment upload and worklog create/update | Defer until there is a use case and a tested payload contract. The instance advertises a 10 MiB upload limit. |
@@ -137,13 +139,13 @@ Long JQL may eventually use Jira's read-only POST search form, but the live inve
 
 Writes require an explicit startup setting such as `JIRA_ENABLE_WRITES=true`. Register write tools only in that mode. Each tool describes its effect so the MCP host can apply its approval policy. A `confirm=true` argument is not proof of human authorization.
 
-For each write, check permissions for the target project or issue, fetch current metadata, and validate the payload against available fields and allowed values. Then execute the operation and return its affected issue, comment, or link identifier. Metadata checks improve error reporting but cannot guarantee success because Jira workflow validators and permissions can change between requests.
+For each write, fetch current applicable metadata and validate the payload against available fields and allowed values. Then execute once and return the affected issue or comment identifier. Jira enforces permissions and validators at execution. Metadata checks improve error reporting but cannot guarantee success because validators and permissions can change between requests.
 
-Planned REST mappings are `POST /rest/api/2/issue` for creation, `PUT /issue/{key}` for updates, `POST /issue/{key}/comment` for comments, `PUT /issue/{key}/assignee` for assignment, `POST /issue/{key}/transitions` for transitions, and `POST /rest/api/2/issueLink` for links. These paths are implementation candidates, not live-verified writes. Use this installation's user identity format from assignee lookup, not an assumed Cloud `accountId`.
+REST mappings are `POST /rest/api/2/issue` for creation, `PUT /issue/{key}` for updates, `POST /issue/{key}/comment` for comments, `PUT /issue/{key}/assignee` for assignment, and `POST /issue/{key}/transitions` for transitions. Use the resolved installation identity, not an assumed Cloud `accountId`.
 
 Creation and comments are non-idempotent. Do not automatically retry mutations after a timeout or lost response. Report an uncertain outcome and offer a read to reconcile state. A process-local request cache cannot guarantee exactly-once writes after a restart. If durable deduplication becomes a requirement, design and test it separately.
 
-An expected `updated` timestamp can help detect stale edits before sending them, but a read-before-write check is not an atomic concurrency guarantee. Surface that limitation. Use conservative write annotations: `readOnlyHint=false`, `idempotentHint=false`, and `destructiveHint=true` for edits, assignments, and transitions. Purely additive tools can declare non-destructive behavior when their effects justify it.
+A required `expectedUpdated` timestamp detects stale edits before dispatch, but a read-before-write check is not an atomic concurrency guarantee. Surface that limitation. Use conservative write annotations: `readOnlyHint=false`, `idempotentHint=false`, and `destructiveHint=true` for edits, assignments, and transitions. Purely additive tools can declare non-destructive behavior when their effects justify it.
 
 ## Delivery milestones and acceptance criteria
 
@@ -152,7 +154,7 @@ An expected `updated` timestamp can help detect stale edits before sending them,
 | 0. Resolve the toolchain | **Implemented.** Exact SDK, client, TypeScript, and Zod versions are locked; the strict build passes. | The official client exercised modern and legacy stdio paths with private cache metadata. Node 24 and the intended host remain unverified. |
 | 1. Deliver issue research | **Implemented with synthetic Jira.** The nine initial tools and issue-field recovery are registered. | Fake-Jira tests and both official-client stdio paths pass. The live SIMPL/token workflow remains unverified. |
 | 2. Add Agile reads | **Implemented with synthetic Jira.** Board, board-detail, board-issue, and Scrum-sprint reads are registered. | Fake Jira coverage verifies configuration mapping, `isLast=false`, and the Kanban sprint error. Live Kanban and Scrum reads remain unverified. |
-| 3. Add optional writes | **Preparation reads implemented; mutations pending and gated.** Create/edit metadata and assignable-user reads are available. | Before implementing/enabling writes, select a designated test project/issue. Execute and read back supported operations, and verify uncertain outcomes never trigger duplicate requests. |
+| 3. Add optional writes | **Implemented and verified.** Five opt-in operations; metadata preparation remains available in read-only mode. | All operations were exercised on the four authorized test issues. Unknown effects remain explicit and mutations are not retried. See the acceptance evidence. |
 | 4. Package the local server | Setup documentation and environment configuration are implemented. | Pack and install a release artifact in a clean directory, then run it with the intended MCP host and a real Jira issue-research workflow. |
 
 Tests must exercise the public behavior. A fake Jira endpoint should return realistic paginated JSON, 400/401/403/404/429/503 errors, redirects, oversized bodies, malformed JSON, and delayed responses. Assert the actual MCP results and emitted HTTP requests. Use representative synthetic fixtures; do not copy live user identities or issue bodies into tests.

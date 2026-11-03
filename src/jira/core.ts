@@ -8,7 +8,9 @@ export type Config = {
 export interface JiraContext {
   readonly baseUrl: URL;
   readonly agileRoot: URL;
+  readonly writesEnabled: boolean;
   getJson(path: string, signal: AbortSignal, root?: URL): Promise<unknown>;
+  sendJson(method: "POST" | "PUT", path: string, body: unknown, callerSignal: AbortSignal): Promise<unknown>;
   getBytes(url: URL, signal: AbortSignal, mimeType: string, expectedBytes: number): Promise<Uint8Array>;
 }
 export type CallOptions = { signal: AbortSignal };
@@ -46,7 +48,18 @@ export type ReadResult<T> = {
 };
 export type JiraFailure =
   | { kind: "invalid_input"; message: string; fields?: FieldId[] }
+  | { kind: "writes_disabled"; message: string }
   | { kind: "unauthenticated" | "forbidden" | "not_found_or_hidden"; message: string }
+  | {
+    kind: "field_validation";
+    message: string;
+    source: "local_preflight" | "server";
+    fieldErrors?: Record<string, string>;
+    messages?: string[];
+  }
+  | { kind: "conflict"; message: string; expectedUpdated?: string; observedUpdated?: string }
+  | { kind: "transition_unavailable"; message: string }
+  | { kind: "unknown_outcome"; message: string }
   | { kind: "throttled"; message: string; retryAfterMs?: number }
   | { kind: "timeout" | "unavailable" | "unexpected_response" | "response_too_large"; message: string }
   | {

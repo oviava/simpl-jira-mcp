@@ -30,6 +30,13 @@ const expectedToolNames = [
   "jira_list_dashboards",
   "jira_list_attachments",
 ];
+const expectedWriteToolNames = [
+  "jira_create_issue",
+  "jira_update_issue",
+  "jira_assign_issue",
+  "jira_add_comment",
+  "jira_transition_issue",
+];
 
 function structured<T>(result: Awaited<ReturnType<Client["callTool"]>>): T {
   assert.equal(result.isError, undefined);
@@ -69,6 +76,10 @@ async function callThroughStdio(modern: boolean): Promise<void> {
 
     const listing = await client.listTools();
     assert.deepEqual(listing.tools.map(tool => tool.name), expectedToolNames);
+    await assert.rejects(client.callTool({
+      name: "jira_add_comment",
+      arguments: { issueKey: "SIMPL-42", body: "Writes are disabled." },
+    }), /Tool jira_add_comment not found/);
     const listCacheHint = listing as typeof listing & { ttlMs?: number; cacheScope?: string };
     if (modern) {
       assert.equal(listCacheHint.ttlMs, 0);
@@ -372,9 +383,107 @@ test("official client uses the legacy compatibility path over stdio", async () =
   await callThroughStdio(false);
 });
 
-test("write mode fails closed and Kanban sprint reads return a clear error", async () => {
+test("explicit write opt-in advertises five non-idempotent tools over stdio", async () => {
+  const root = process.cwd();
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: ["--import", resolve(root, "test/fixtures/mock-jira-fetch.mjs"), resolve(root, "dist/index.js")],
+    cwd: root,
+    env: {
+      ...getDefaultEnvironment(),
+      JIRA_URL: "https://jira.example.com/jira",
+      JIRA_KEY: "test-token",
+      JIRA_ENABLE_WRITES: "true",
+    },
+    stderr: "pipe",
+  });
+  const client = new Client({ name: "jira-mcp-write-discovery-test", version: "1.0.0" });
+  try {
+    await client.connect(transport);
+    const listing = await client.listTools();
+    assert.deepEqual(listing.tools.map(tool => tool.name), [...expectedToolNames, ...expectedWriteToolNames]);
+    for (const name of expectedWriteToolNames) {
+      const tool = listing.tools.find(candidate => candidate.name === name);
+      assert.equal(tool?.annotations?.readOnlyHint, false);
+      assert.equal(tool?.annotations?.idempotentHint, false);
+      assert.equal(tool?.annotations?.destructiveHint,
+        name === "jira_update_issue" || name === "jira_assign_issue" || name === "jira_transition_issue");
+    }
+
+    const access = structured<{
+      capabilities: { writesEnabled: boolean; writeTools: string[]; api: string };
+    }>(await client.callTool({ name: "jira_get_access", arguments: {} }));
+    assert.deepEqual(access.capabilities, {
+      writesEnabled: true,
+      writeTools: expectedWriteToolNames,
+      api: "self-managed-rest-v2",
+    });
+  } finally {
+    await client.close();
+  }
+});
+
+test("official stdio calls can add a native comment and run one selected transition", async () => {
+  const root = process.cwd();
+  for (const modern of [true, false]) {
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: ["--import", resolve(root, "test/fixtures/mock-jira-write-fetch.mjs"), resolve(root, "dist/index.js")],
+      cwd: root,
+      env: {
+        ...getDefaultEnvironment(),
+        JIRA_URL: "https://jira.example.com/jira",
+        JIRA_KEY: "test-token",
+        JIRA_ENABLE_WRITES: "true",
+      },
+      stderr: "pipe",
+    });
+    const client = new Client({ name: "jira-mcp-activity-write-test", version: "1.0.0" }, modern
+      ? { versionNegotiation: { mode: { pin: "2026-07-28" } } }
+      : {});
+    try {
+      await client.connect(transport);
+      assert.equal(client.getProtocolEra(), modern ? "modern" : "legacy");
+      const listing = await client.listTools();
+      assert.deepEqual(listing.tools.map(tool => tool.name), [...expectedToolNames, ...expectedWriteToolNames]);
+
+      const rawComment = await client.callTool({
+        name: "jira_add_comment",
+        arguments: { issueKey: "SIMPL-42", body: "A native Jira comment." },
+      });
+      assert.equal(rawComment.isError, undefined, JSON.stringify(rawComment));
+      const comment = structured<{
+        data: { operation: string; outcome: string; comment: { id: string; body: string; url: string } };
+      }>(rawComment);
+      assert.equal(comment.data.operation, "add_comment");
+      assert.equal(comment.data.outcome, "confirmed");
+      assert.equal(comment.data.comment.id, "930");
+      assert.equal(comment.data.comment.body, "A native Jira comment.");
+
+      const transition = structured<{
+        data: { operation: string; outcome: string; transitionId: string; after: { status: { id: string } } };
+      }>(await client.callTool({
+        name: "jira_transition_issue",
+        arguments: {
+          issueKey: "SIMPL-42",
+          expectedUpdated: "2026-10-02T09:14:00.000+0000",
+          transitionId: "31",
+        },
+      }));
+      assert.equal(transition.data.operation, "transition_issue");
+      assert.equal(transition.data.outcome, "confirmed");
+      assert.equal(transition.data.transitionId, "31");
+      assert.equal(transition.data.after.status.id, "5");
+    } finally {
+      await client.close();
+    }
+  }
+});
+
+test("server write configuration must match the Jira client and Kanban sprint reads return a clear error", async () => {
   const config = readConfig({ JIRA_URL: "https://jira.example.com", JIRA_KEY: "test-token" });
-  assert.throws(() => createServer(new JiraClient(config), true), /Write tools are not implemented/);
+  assert.throws(() => createServer(new JiraClient(config), true), /must match the Jira client configuration/);
+  assert.ok(createServer(new JiraClient(config), false));
 
   const root = process.cwd();
   const transport = new StdioClientTransport({

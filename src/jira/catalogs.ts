@@ -28,6 +28,7 @@ import {
   requiredString,
   sortByIdAndName,
 } from "./response.js";
+import { WRITE_TOOL_NAMES } from "./mutations.js";
 
 const accessPermissions = [
   "BROWSE_PROJECTS", "CREATE_ISSUES", "EDIT_ISSUES", "DELETE_ISSUES",
@@ -82,7 +83,14 @@ export async function getAccess(
     scope,
     permissions,
   }, context.baseUrl.toString());
-  return fromUpstream(outputSchemas.jira_get_access, result, "access result");
+  return fromUpstream(outputSchemas.jira_get_access, {
+    ...result,
+    capabilities: {
+      writesEnabled: context.writesEnabled,
+      writeTools: context.writesEnabled ? [...WRITE_TOOL_NAMES] : [],
+      api: "self-managed-rest-v2",
+    },
+  }, "access result");
 }
 
 export async function listProjects(
@@ -190,10 +198,18 @@ export async function findAssignableUsers(
   const response = array(await context.getJson(`user/assignable/search?${params}`, options.signal), "assignable users");
   const users = response.map(value => {
     const user = record(value, "assignable user");
-    const name = requiredId(userNameSchema, user.name ?? user.key, "assignable user name");
+    const name = typeof user.name === "string" && userNameSchema.safeParse(user.name).success
+      ? user.name
+      : undefined;
+    const key = typeof user.key === "string" || typeof user.key === "number" ? String(user.key) : undefined;
+    if (name === undefined && key === undefined) throw new JiraError({
+      kind: "unexpected_response",
+      message: "An assignable Jira user did not include a usable identity.",
+    });
     return {
-      name,
-      displayName: optionalString(user.displayName) ?? name,
+      ...(name === undefined ? {} : { name }),
+      ...(key === undefined || name !== undefined ? {} : { key }),
+      displayName: optionalString(user.displayName) ?? name ?? key!,
       active: requiredBoolean(user.active, "assignable user active"),
     };
   });

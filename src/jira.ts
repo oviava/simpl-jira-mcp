@@ -2,10 +2,12 @@ import { JiraTransport } from "./jira/transport.js";
 import type { CallOptions, Config, JiraContext } from "./jira/core.js";
 import * as issues from "./jira/issues.js";
 import * as activity from "./jira/activity.js";
+import * as activityMutations from "./jira/activity-mutations.js";
 import * as catalogs from "./jira/catalogs.js";
 import * as metadata from "./jira/metadata.js";
 import * as agile from "./jira/agile.js";
 import * as attachments from "./jira/attachments.js";
+import * as mutations from "./jira/mutations.js";
 import type { ToolInput, ToolOutput } from "./schemas.js";
 
 export { JiraError, readConfig } from "./jira/core.js";
@@ -28,6 +30,10 @@ export class JiraClient {
 
   constructor(config: Config) {
     this.#transport = new JiraTransport(config);
+  }
+
+  get writesEnabled(): boolean {
+    return this.#transport.writesEnabled;
   }
 
   async getAccess(input: ToolInput<"jira_get_access">, options: CallOptions): Promise<ToolOutput<"jira_get_access">> {
@@ -120,5 +126,25 @@ export class JiraClient {
 
   async readAttachment(input: ToolInput<"jira_read_attachment">, options: CallOptions): Promise<ToolOutput<"jira_read_attachment">> {
     return attachments.readAttachment(this.#transport, input, options);
+  }
+
+  async createIssue(input: ToolInput<"jira_create_issue">, options: CallOptions): Promise<ToolOutput<"jira_create_issue">> {
+    return mutations.createIssue(this.#transport, input, options);
+  }
+
+  async updateIssue(input: ToolInput<"jira_update_issue">, options: CallOptions): Promise<ToolOutput<"jira_update_issue">> {
+    return mutations.updateIssue(this.#transport, input, options);
+  }
+
+  async assignIssue(input: ToolInput<"jira_assign_issue">, options: CallOptions): Promise<ToolOutput<"jira_assign_issue">> {
+    return mutations.assignIssue(this.#transport, input, options);
+  }
+
+  async addComment(input: ToolInput<"jira_add_comment">, options: CallOptions): Promise<ToolOutput<"jira_add_comment">> {
+    return activityMutations.addComment(this.#transport, input, options);
+  }
+
+  async transitionIssue(input: ToolInput<"jira_transition_issue">, options: CallOptions): Promise<ToolOutput<"jira_transition_issue">> {
+    return activityMutations.transitionIssue(this.#transport, input, options);
   }
 }

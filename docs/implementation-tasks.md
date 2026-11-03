@@ -8,9 +8,9 @@ Configuration comes from environment variables:
 | --- | --- |
 | `JIRA_URL` | Required. Base URL of the user's Jira installation, including any installation path. |
 | `JIRA_KEY` | Required. The user's personal access token. Retains the name used in discovery. |
-| `JIRA_ENABLE_WRITES` | Optional. Defaults to `false`. The current release rejects `true` because write tools have not passed their acceptance gate. |
+| `JIRA_ENABLE_WRITES` | Optional. Defaults to `false`. Exact `true` advertises and enables five narrow write operations. |
 
-Implementation status: tasks 1–8 and 10 have runtime and synthetic Jira/MCP-client coverage. The 22 registered read-only tools pass fake-Jira tests through modern and legacy official-client stdio workflows. A clean installation of the packed artifact also passed an official-client stdio smoke check. The attachment-byte reader has direct synthetic safety coverage, including configured-path checks, but remains unadvertised pending live content-route verification. No live Jira acceptance or intended-host run was performed. Write tools await a designated test issue as described below.
+Implementation status: tasks 1–8 and 10 have runtime and synthetic Jira/MCP-client coverage. The 22 registered read-only tools retain modern and legacy official-client stdio workflows. Five [write operations](writes.md) are opt-in. A historical clean installation of the packed artifact passed an official-client stdio smoke check. The attachment-byte reader remains unadvertised pending live content-route verification. Intended-host acceptance remains separate from automated client checks.
 
 No other configuration is required initially. The compatibility target is the self-managed Jira API verified during discovery. A configurable URL does not imply Jira Cloud support.
 
@@ -28,15 +28,15 @@ The first release is complete when the user can connect, find an issue, inspect 
 ## Extend the Jira workflow
 
 - [x] **7. Browse boards and sprints.** List boards, inspect board issues, and read sprints where supported. Handle differences between Kanban and Scrum boards clearly.
-- [x] **8. Prepare valid issue changes.** Discover required fields, allowed values, editable fields, and assignable users for the selected project and issue type. These read tools report metadata; mutation tools remain gated.
-- [ ] **9. Add optional write tools.** After the designated test-issue acceptance gate passes, allow issue creation, updates, assignment, comments, issue links, and status transitions within the user's permissions. Return the affected Jira item and a clear outcome. Avoid duplicate changes after uncertain failures. The current release rejects `JIRA_ENABLE_WRITES=true`.
+- [x] **8. Prepare valid issue changes.** Discover required fields, allowed values, editable fields, and assignable users for the selected project and issue type. These read tools remain available with writes disabled.
+- [x] **9. Add optional write tools.** Implement and verify issue creation, focused updates, assignment, comments, and caller-selected transitions within the user's permissions. Return the affected Jira item and an explicit outcome. Never retry mutations automatically. Issue-link writes are outside this change. See [Write acceptance evidence](write-acceptance.md).
 - [x] **10. Add supporting reads.** List worklogs, favorite filters, dashboards, and attachment metadata. A bounded attachment-byte reader is implemented and synthetic safety-tested; its live compatibility gate remains open, so it is not registered.
 
-Write functionality is complete only after testing each supported operation on designated test issues and checking the resulting Jira state. Discovery verified permission flags, not write execution.
+Each supported write operation was executed and read back on the four authorized test issues. A transition that dropped its optional comment correctly returned an unknown outcome without retrying. Cleanup of all four issues was denied by Jira.
 
 ## Verify and deliver
 
-- [ ] **11. Verify behavior and failures.** Synthetic behavior coverage exercises the read-only MCP workflows, pagination, custom fields, permission uncertainty, error handling, large responses, disabled writes, and credential privacy. Live Jira behavior and a real issue-research workflow remain unverified.
+- [x] **11. Verify behavior and failures.** All 65 regression tests and the architecture check pass. Synthetic coverage exercises read-only and enabled-write workflows, pagination, custom fields, permission uncertainty, stale state, validation, large responses, disabled/hidden writes, credential privacy, and uncertain outcomes. The official MCP client also exercised the configured Jira instance on the authorized test issues.
 - [ ] **12. Document and package personal setup.** Setup instructions, an MCP client configuration example, environment-variable reference, and troubleshooting guidance are present. The packed release artifact has been installed in a clean directory and called through the official client with synthetic Jira; run it with the intended host against a real Jira issue-research workflow to finish this task.
 
 Shared hosting, multiple users, OAuth, administration, issue deletion, bulk changes, sprint management, Confluence, and plugin-specific APIs are outside this task list. Attachment uploads and worklog changes remain follow-up work if needed.

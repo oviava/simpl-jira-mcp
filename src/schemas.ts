@@ -19,6 +19,96 @@ const page = {
 };
 const fields = z.array(fieldIdSchema).min(1).max(50).optional();
 const defaultCollections = ["issueTypes", "components", "versions"] as const;
+export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
+const jsonSchema: z.ZodType<Json> = z.lazy(() => z.union([
+  z.null(), z.boolean(), z.number(), z.string(),
+  z.array(jsonSchema), z.record(z.string(), jsonSchema),
+]));
+export const mutationFieldsSchema = z.record(fieldIdSchema, jsonSchema).superRefine((value, context) => {
+  const entries = Object.entries(value);
+  if (entries.length > 50) {
+    context.addIssue({ code: "custom", message: "At most 50 fields may be written" });
+    return;
+  }
+  let encoded: string;
+  try {
+    encoded = JSON.stringify(value);
+  } catch {
+    context.addIssue({ code: "custom", message: "Fields must be JSON values" });
+    return;
+  }
+  if (Buffer.byteLength(encoded, "utf8") > 48 * 1024) {
+    context.addIssue({ code: "custom", message: "The fields object must not exceed 48 KiB" });
+  }
+  let nodes = 0;
+  const visit = (item: Json, depth: number): void => {
+    nodes += 1;
+    if (depth > 8 || nodes > 3000) return;
+    if (Array.isArray(item)) item.forEach(child => visit(child, depth + 1));
+    else if (typeof item === "object" && item !== null) Object.values(item).forEach(child => visit(child, depth + 1));
+  };
+  Object.values(value).forEach(item => visit(item, 1));
+  if (nodes > 3000) context.addIssue({ code: "custom", message: "The fields object contains too many values" });
+  else {
+    const tooDeep = (item: Json, depth: number): boolean => {
+      if (depth > 8) return true;
+      if (Array.isArray(item)) return item.some(child => tooDeep(child, depth + 1));
+      if (typeof item === "object" && item !== null) return Object.values(item).some(child => tooDeep(child, depth + 1));
+      return false;
+    };
+    if (Object.values(value).some(item => tooDeep(item, 1))) {
+      context.addIssue({ code: "custom", message: "The fields object must not be nested more than 8 levels" });
+    }
+  }
+});
+const createMutationFields = mutationFieldsSchema.superRefine((value, context) => {
+  for (const reserved of ["project", "issuetype", "status", "comment"]) {
+    if (Object.hasOwn(value, reserved)) context.addIssue({ code: "custom", path: [reserved], message: `${reserved} is not writable through this tool` });
+  }
+  if (Object.hasOwn(value, "assignee")) {
+    const assignee = (value as Record<string, Json>).assignee;
+    const valid = assignee === null
+      || (typeof assignee === "object" && assignee !== null && !Array.isArray(assignee)
+        && Object.keys(assignee).length === 1
+        && typeof assignee.name === "string"
+        && userNameSchema.safeParse(assignee.name).success);
+    if (!valid) {
+      context.addIssue({
+        code: "custom",
+        path: ["assignee"],
+        message: "Assignee must be null or an object containing only the native Jira username in name",
+      });
+    }
+  }
+});
+const updateMutationFields = mutationFieldsSchema.superRefine((value, context) => {
+  if (Object.keys(value).length === 0) context.addIssue({ code: "custom", message: "At least one field is required" });
+  for (const reserved of ["project", "issuetype", "status", "assignee", "comment"]) {
+    if (Object.hasOwn(value, reserved)) context.addIssue({ code: "custom", path: [reserved], message: `${reserved} is not writable through this tool` });
+  }
+});
+const mentionNameSchema = userNameSchema.refine(
+  value => !/[\[\]\r\n\x00-\x1f\x7f]/u.test(value) && !value.includes("\\"),
+  "Mention usernames cannot contain wiki syntax delimiters or control characters",
+);
+const commentInputSchema = z.strictObject({
+  body: z.string().min(1).max(8192),
+  mentions: z.array(z.strictObject({ name: mentionNameSchema })).max(20).optional(),
+});
+const transitionFields = mutationFieldsSchema.superRefine((value, context) => {
+  for (const reserved of ["project", "issuetype", "status", "comment"]) {
+    if (Object.hasOwn(value, reserved)) {
+      context.addIssue({ code: "custom", path: [reserved], message: `${reserved} is not writable through this tool` });
+    }
+  }
+  if (Object.hasOwn(value, "assignee")) {
+    context.addIssue({
+      code: "custom",
+      path: ["assignee"],
+      message: "Use jira_assign_issue for assignment; transition fields cannot set assignee",
+    });
+  }
+});
 
 export const inputSchemas = {
   jira_get_access: z.strictObject({
@@ -99,16 +189,39 @@ export const inputSchemas = {
   jira_list_attachments: z.strictObject({ issueKey: issueKeySchema, ...page }),
   // Implemented for direct callers and synthetic safety coverage; not registered until the byte-content gate passes.
   jira_read_attachment: z.strictObject({ issueKey: issueKeySchema, attachmentId: attachmentIdSchema }),
+  jira_create_issue: z.strictObject({
+    projectKey: projectKeySchema,
+    issueTypeId: issueTypeIdSchema,
+    fields: createMutationFields,
+  }),
+  jira_update_issue: z.strictObject({
+    issueKey: issueKeySchema,
+    expectedUpdated: updatedSchema,
+    fields: updateMutationFields,
+  }),
+  jira_assign_issue: z.strictObject({
+    issueKey: issueKeySchema,
+    expectedUpdated: updatedSchema,
+    assignee: z.union([
+      z.strictObject({ name: userNameSchema }),
+      z.null(),
+    ]),
+  }),
+  jira_add_comment: z.strictObject({
+    issueKey: issueKeySchema,
+    ...commentInputSchema.shape,
+  }),
+  jira_transition_issue: z.strictObject({
+    issueKey: issueKeySchema,
+    expectedUpdated: updatedSchema,
+    transitionId: transitionIdSchema,
+    fields: transitionFields.default({}),
+    comment: commentInputSchema.optional(),
+  }),
 } as const;
 
 export type ToolName = keyof typeof inputSchemas;
 export type ToolInput<K extends ToolName> = z.output<(typeof inputSchemas)[K]>;
-
-export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
-const jsonSchema: z.ZodType<Json> = z.lazy(() => z.union([
-  z.null(), z.boolean(), z.number(), z.string(),
-  z.array(jsonSchema), z.record(z.string(), jsonSchema),
-]));
 
 const provenanceSchema = z.object({ jiraUrl: z.string().url(), observedAt: z.string().min(1) });
 const pageEvidenceSchema = z.union([
@@ -201,6 +314,11 @@ const accessSchema = z.object({
   ]),
   permissions: z.record(z.string(), z.enum(["allowed", "denied", "unknown"])),
 });
+const accessCapabilitiesSchema = z.object({
+  writesEnabled: z.boolean(),
+  writeTools: z.array(z.string()),
+  api: z.literal("self-managed-rest-v2"),
+});
 const projectSchema = projectSummarySchema.extend({
   description: z.string().nullable(),
   collections: z.object({
@@ -261,7 +379,12 @@ const createMetadataSchema = z.discriminatedUnion("kind", [
     page: pageSchema(fieldMetadataSchema),
   }),
 ]);
-const assignableUserSchema = z.object({ name: userNameSchema, displayName: z.string(), active: z.boolean() });
+const assignableUserSchema = z.object({
+  name: userNameSchema.optional(),
+  key: z.string().optional(),
+  displayName: z.string(),
+  active: z.boolean(),
+}).refine(user => user.name !== undefined || user.key !== undefined);
 const worklogSchema = z.object({
   id: z.string(),
   author: userSummarySchema.nullable(),
@@ -319,9 +442,50 @@ const readResultSchema = <T extends z.ZodType>(data: T) => z.object({
   provenance: provenanceSchema,
   omissions: z.array(omissionSchema),
 });
+const mutationSnapshotSchema = z.object({
+  updated: updatedSchema.optional(),
+  status: z.object({
+    id: z.string().optional(),
+    name: z.string().optional(),
+    idTruncated: z.boolean().optional(),
+    nameTruncated: z.boolean().optional(),
+  }).nullable(),
+  fields: z.record(fieldIdSchema, z.unknown()),
+});
+const mutationDataSchema = z.object({
+  operation: z.enum(["create_issue", "update_issue", "assign_issue", "add_comment", "transition_issue"]),
+  outcome: z.enum(["confirmed", "unknown"]),
+  jiraUrl: z.string().url(),
+  issueKey: issueKeySchema.optional(),
+  issueId: issueIdSchema.optional(),
+  browseUrl: z.string().url().optional(),
+  changedFields: z.array(fieldIdSchema),
+  before: mutationSnapshotSchema.nullable(),
+  after: mutationSnapshotSchema.nullable(),
+  comment: z.object({
+    id: commentIdSchema,
+    url: z.string().url().max(4096),
+    body: z.string().max(8192).optional(),
+    created: z.string().min(1).max(128).optional(),
+    updated: z.string().min(1).max(128).optional(),
+  }).optional(),
+  transitionId: transitionIdSchema.optional(),
+  destinationStatus: z.object({ id: z.string().min(1).max(128), name: z.string().max(512).optional() }).optional(),
+  startedAt: z.string().min(1),
+  finishedAt: z.string().min(1),
+  concurrency: z.literal("preflight_only").optional(),
+  message: z.string().optional(),
+  reconciliation: z.object({
+    action: z.enum(["read_issue", "list_comments"]),
+    issueKey: issueKeySchema.optional(),
+    issueId: issueIdSchema.optional(),
+    projectKey: projectKeySchema.optional(),
+  }).refine(value => value.action !== "list_comments" || value.issueKey !== undefined).optional(),
+});
+const mutationResultSchema = readResultSchema(mutationDataSchema);
 
 export const outputSchemas = {
-  jira_get_access: readResultSchema(accessSchema),
+  jira_get_access: readResultSchema(accessSchema).extend({ capabilities: accessCapabilitiesSchema }),
   jira_list_projects: readResultSchema(pageSchema(projectSummarySchema)),
   jira_get_project: readResultSchema(projectSchema),
   jira_list_fields: readResultSchema(pageSchema(fieldDefinitionSchema)),
@@ -344,6 +508,11 @@ export const outputSchemas = {
   jira_list_dashboards: readResultSchema(pageSchema(dashboardSchema)),
   jira_list_attachments: readResultSchema(pageSchema(attachmentSchema)),
   jira_read_attachment: readResultSchema(attachmentContentSchema),
+  jira_create_issue: mutationResultSchema,
+  jira_update_issue: mutationResultSchema,
+  jira_assign_issue: mutationResultSchema,
+  jira_add_comment: mutationResultSchema,
+  jira_transition_issue: mutationResultSchema,
 } as const;
 
 export type ToolOutput<K extends ToolName> = z.output<(typeof outputSchemas)[K]>;

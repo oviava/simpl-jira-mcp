@@ -1,6 +1,6 @@
 # Jira MCP server architecture
 
-Designed on 2 October 2026 for the functionality in the [implementation plan](mcp-implementation-plan.md). This document and its [TypeScript contract sketches](architecture/README.md) remain the design baseline. The runtime registers 22 read-only tools: the nine primary reads, issue and comment recovery, Agile reads, metadata preparation, and supporting reads. Mutations are not implemented pending a designated test issue. The attachment-byte reader is implemented but remains unadvertised pending live content-route compatibility evidence.
+Designed on 2 October 2026 for the functionality in the [implementation plan](mcp-implementation-plan.md), with opt-in writes added in November 2026. The runtime registers 22 read-only tools and, when explicitly enabled, five [write tools](writes.md). The [TypeScript contract sketches](architecture/README.md) are historical design references, not the current runtime contract. The attachment-byte reader remains unadvertised pending live content-route compatibility evidence.
 
 Use a concrete Jira client behind the official MCP SDK's named tools. The client owns Jira paths, authentication, response parsing, pagination, and operation policy. The SDK adapter owns tool registration and protocol results. A call passes through the client facade to a Jira resource operation, which uses the shared transport and response helpers.
 
@@ -50,15 +50,20 @@ src/
     activity.ts            Comments, bounded comment recovery, worklogs
     catalogs.ts            Access, projects, fields, users, filters, dashboards
     metadata.ts            Create/edit metadata, transitions, field metadata mapping
+    mutations.ts           Create/update/assignment policy, snapshots, receipts, identity helpers
+    activity-mutations.ts  Native comments, selected transitions, saved-comment verification
     agile.ts               Boards, board issues, sprints
     attachments.ts         Attachment lookup, trusted URLs, verified text/image content
 test/
   jira.test.ts             Public client calls with mocked Jira fetches
   server.test.ts           Official MCP client against the child process over stdio
+  issue-writes.test.ts     Metadata validation, sparse writes, revisions, assignment, receipts
+  activity-writes.test.ts  Native mentions, comments, selected transitions, readback
+  transport-write.test.ts  Opt-in enforcement, one dispatch, bounded validation, unknown outcomes
   fixtures/                Mock Jira fetches loaded by the child process
 ```
 
-`index.ts` validates configuration once. The runtime deliberately tightens the design's HTTP-or-HTTPS allowance to HTTPS only because it sends a bearer token. It rejects URLs with userinfo, query, or fragment, preserves an installation path, and rejects missing credentials or an invalid write flag. In the current release, exact `true` is rejected while writes are unimplemented; after the write gate passes, exact `true` will enable them and unset or `false` will disable them. `server.ts` receives the client and a boolean, rather than reading the environment itself.
+`index.ts` validates configuration once. The runtime deliberately tightens the design's HTTP-or-HTTPS allowance to HTTPS only because it sends a bearer token. It rejects URLs with userinfo, query, or fragment, preserves an installation path, and rejects missing credentials or an invalid write flag. Exact `true` enables writes; unset or `false` disables them. `server.ts` receives the client and a boolean, rather than reading the environment itself. The transport independently rejects disabled writes before making any mutation request.
 
 `schemas.ts` owns public input and output schemas. Handlers use inferred output types, including branded keys and IDs. The handwritten result types in the architecture sketch are design targets; implementation replaces them with schema-inferred types rather than maintaining parallel declarations. Jira response validation and mappings remain internal to `jira/`, beside the operations that understand them.
 
@@ -103,7 +108,7 @@ The verified Agile, write-preparation, and supporting read groups are implemente
 
 - Agile reads cover boards, configuration, board issues, and sprints. Preserve `isLast`; unsupported sprint access on a Kanban board becomes a clear failure.
 - Write preparation covers paged create metadata, edit metadata, and bounded assignable-user lookup. These reads remain available while mutations are disabled.
-- Basic writes cover creation, field replacement, comments, assignment, transitions, and issue links. The runtime does not implement these until a designated test issue is selected; each operation will need test-issue execution and read-back evidence before its release gate passes.
+- Basic writes cover creation, focused field replacement, comments, assignment, and one caller-selected transition. They require explicit write enablement and read back their effects. Issue-link writes remain deferred.
 - Supporting reads cover worklogs, favorite filters, dashboards, and attachment metadata. Discovery returned empty worklogs; synthetic tests cover nonempty entries. Live worklog behavior remains unverified.
 - The attachment-byte reader resolves content URLs from Jira metadata and enforces same-origin HTTPS under the configured installation path, a small MIME allowlist, content-size limits, manual redirects, UTF-8 validity, and image signatures. It rejects encoded percent signs, dots, and path separators before sending the bearer token, which prevents a later proxy decode from changing the checked path. Synthetic tests cover these checks; the tool remains unadvertised until the live content route and access behavior are verified. No tool accepts an attachment URL. Uploads and worklog changes remain outside the current contract package because their payloads are unverified.
 
@@ -150,26 +155,26 @@ Stdout carries MCP frames only. Safe diagnostics go to stderr without Jira text,
 
 Let the SDK emit modern discovery and response metadata, including required result types. Tool catalog content depends on the write setting and installed groups. Jira results depend on a principal. Ensure any SDK cache metadata for these responses is private, and verify emitted `ttlMs` and `cacheScope` rather than assuming defaults. The server adds no persistent Jira cache. [MCP caching contract](https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/caching).
 
-## Future mutation contract
+## Mutation contract
 
-The current runtime has no write tools and rejects `JIRA_ENABLE_WRITES=true`. When the write group is implemented and passes its acceptance gate, register its tools only in that mode. The client must also enforce the flag before any mutation, so an internal call cannot bypass disabled writes. Tool annotations describe behavior; they do not establish human approval. The MCP host owns its approval policy.
+The five write tools are registered only when explicitly enabled. The client and transport enforce the flag so an internal call cannot bypass disabled writes. Tool annotations describe behavior; they do not establish human approval. The MCP host owns its approval policy. See [Write operations](writes.md) for the caller workflow and reconciliation.
 
-Each write method obtains fresh permissions at the target project or issue scope, reads the relevant metadata, validates fields and supported values, and then dispatches once. Creation requires every create-field metadata page for the chosen type. Metadata paging must make progress and finish within the operation deadline; otherwise return `metadata_incomplete` without sending the write. Never validate a payload against metadata trimmed for a public result.
+Each write method reads the relevant current metadata, validates fields and supported values, and dispatches once. Jira enforces scoped permissions and validators at execution. Creation requires every create-field metadata page for the chosen type. Metadata paging must make progress and finish within the operation deadline; otherwise fail without sending the write. Never validate a payload against metadata trimmed for a public result.
 
 For field updates, the initial contract supports replacement values in `fields`, including explicit null when metadata allows clearing a field. Reserve `project` and `issuetype` in creation for the explicit arguments. Do not expose Jira's arbitrary update verbs or assume generic validation can establish every plugin validator. Preserve upstream rejection with a safe explanation when the validated payload still fails.
 
-Assignments use the self-managed username returned by lookup, including explicit null to unassign when allowed. Transitions use a current transition ID and its field metadata. Issue links validate the link type and the relevant scoped permissions for both sides. Preflight reads improve feedback but do not create an atomic permission or version guarantee.
+Assignments use the self-managed username returned by lookup, including explicit null to unassign when allowed. Mention identity lookup is separate from assignability. Transitions use a current transition ID and its field metadata, including optional native comments. Issue-link writes are not included. Preflight reads improve feedback but do not create an atomic permission or version guarantee.
 
-An optional `expectedUpdated` check detects stale reads before an edit, assignment, or transition. It cannot prevent a change between the check and dispatch. There is no claim of atomic compare-and-swap or exactly-once execution.
+A required `expectedUpdated` check detects stale reads before an edit, assignment, or transition. It cannot prevent a change between the check and dispatch. There is no claim of atomic compare-and-swap or exactly-once execution.
 
-Never automatically retry mutations. Before dispatch, errors have a known no-write outcome. After dispatch, lost responses, timeouts, cancellation, and ambiguous upstream failures produce `write_outcome_unknown` with read-only reconciliation guidance. A cancelled or disconnected host might never receive this error; it must reconcile before repeating a write.
+Never automatically retry mutations. Before dispatch, errors have a known no-write outcome. After dispatch, lost responses, timeouts, cancellation, and ambiguous upstream failures produce an explicit unknown outcome with read-only reconciliation guidance. A cancelled or disconnected host might never receive this result; it must reconcile before repeating a write.
 
-An acknowledged receipt means Jira accepted the request. Its verification state separately says whether a read proved the effect. Failure of that read does not turn an acknowledged write into a failed mutation. Return real issue and comment IDs when supplied or verified. A link endpoint may acknowledge without an ID; return its issue pair and type, and include an ID only when uniquely established. Creation reconciliation through search is best effort because no durable deduplication token exists.
+An acknowledged receipt means Jira accepted the request. Readback failure must not look like a known failed mutation. Return real issue and comment IDs when supplied or verified, even if later verification fails. Creation and comment reconciliation are best effort because no durable deduplication token exists.
 
 ## Verification and implementation order
 
 The toolchain is locked and the first stdio release compiles. Its official-client tests cover modern discovery, the legacy compatibility path, private cache metadata, stdout isolation, and cancellation. The packed artifact installs in a clean directory and the installed server returns tools and comment recovery through the official client. Node 24 and the intended MCP host still need a run.
 
-The 22 registered read tools, including comment recovery, are implemented. Fake HTTP tests exercise installation paths, authentication headers, redirects, malformed responses, response limits, retry behavior, pagination, changed revisions, and cancellation. Official-client tests exercise the catalog through stdio in both protocol eras. The attachment-byte reader has direct synthetic safety tests but remains unregistered until its live content route and access behavior are verified. Begin writes only after a designated test issue is selected.
+The 22 registered read tools, including comment recovery, remain implemented. Fake HTTP tests exercise installation paths, authentication headers, redirects, malformed responses, response limits, retry behavior, pagination, changed revisions, and cancellation. Official-client tests exercise the catalog through stdio in both protocol eras. The attachment-byte reader has direct synthetic safety tests but remains unregistered until its live content route and access behavior are verified.
 
-The advertised read groups are implemented. Live reads remain opt-in. Attachment metadata uses the verified `/search` route with an exact issue-key JQL filter and only the attachment field selected. The attachment-byte reader remains unadvertised pending live route compatibility. Implement writes only after a designated test issue is selected, then read back every successful effect. The clean package install is verified; the actual host's issue-research workflow remains open. The [rationale](architecture/rationale.md) records the compared designs and the synthesis decision.
+Attachment metadata uses the verified `/search` route with an exact issue-key JQL filter and only the attachment field selected. The attachment-byte reader remains unadvertised pending live route compatibility. Live mutation acceptance is limited to the four issue types authorized by the user in the selected SIMPL project. The historical clean package install is verified; the actual host's issue-research workflow remains open. The [rationale](architecture/rationale.md) records the original compared designs and the synthesis decision.

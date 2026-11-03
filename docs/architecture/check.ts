@@ -43,14 +43,11 @@ requireCheck(registered.length === registeredNames.length && new Set(registeredN
 requireCheck(registered.every(match => match[1] === match[2]), "A registered tool uses a different schema key");
 requireCheck(registeredNames.every(name => runtimeInputs.includes(name)), "A registered tool has no runtime schemas");
 
-// These are the explicit implementation gates recorded in the runtime plan.
-const gatedWrites = [
-  "jira_create_issue", "jira_update_issue", "jira_add_comment", "jira_assign_issue",
-  "jira_transition_issue", "jira_link_issues",
-];
+// Issue-link writes remain outside the five-operation write implementation.
+const gatedWrites = ["jira_link_issues"];
 const stagedOnly = inputs.filter(name => !runtimeInputs.includes(name));
 const unadvertisedRuntimeTools = runtimeInputs.filter(name => !registeredNames.includes(name));
-requireCheck(same(stagedOnly) === same(gatedWrites), "Staged/runtime gaps differ from the six documented write gates");
+requireCheck(same(stagedOnly) === same(gatedWrites), "Staged/runtime gaps differ from the deferred issue-link tool");
 requireCheck(same(unadvertisedRuntimeTools) === same(["jira_read_attachment"]),
   "Unregistered runtime tools differ from the attachment gate");
 requireCheck(same(registeredNames) === same(runtimeInputs.filter(name => !unadvertisedRuntimeTools.includes(name))),
@@ -62,7 +59,8 @@ for (const file of sourceFiles) {
   requireCheck(result.status === 0, `Syntax check failed for ${file}: ${result.stderr}`);
 }
 const documents = ["README.md", "docs/mcp-implementation-plan.md", "docs/jira-capability-report.md",
-  "docs/mcp-architecture.md", "docs/architecture/README.md", "docs/architecture/rationale.md"];
+  "docs/mcp-architecture.md", "docs/architecture/README.md", "docs/architecture/rationale.md",
+  "docs/setup.md", "docs/how-to-use-with-codex-and-copilot.md", "docs/writes.md", "docs/write-acceptance.md"];
 for (const file of documents) {
   const text = read(file);
   const fences = text.match(/^```/gm) ?? [];

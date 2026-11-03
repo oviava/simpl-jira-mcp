@@ -73,15 +73,17 @@ Open the project in VS Code, approve the Jira server when prompted, then restart
 
 This example is for local VS Code sessions. If you use Copilot's remote Agent Host, configure secrets in a way that host supports. VS Code does not forward interactive input variables to that host.
 
-## 5. Keep writes disabled
+## 5. Choose read-only or write-enabled mode
 
-Leave `JIRA_ENABLE_WRITES` set to `false`. This release provides read-only tools. It has no Jira write tools. If you set `JIRA_ENABLE_WRITES=true`, the server refuses to start.
+Leave `JIRA_ENABLE_WRITES` set to `false` for the default 22 read tools. To enable the five [write operations](writes.md), set it to `true`, restart the server, and refresh the host's tool list. Check `jira_get_access` for the configured instance, effective write capability, and scoped Jira permissions.
+
+The write opt-in does not grant Jira permissions or replace the host's approval prompts. Keep credentials isolated as above, and enable writes only for a Jira account and instance you intend to change.
 
 ## Disclaimer
 
 The MCP server reads Jira data using the configured user's permissions. Codex or Copilot may send data returned by Jira to the AI service that powers your session. Follow your organization's Jira, privacy, and AI usage rules. Review the tools and server configuration before connecting an account with access to sensitive projects.
 
-The read-only design limits actions exposed through this server, but it does not change the token's Jira permissions or prevent the AI host from processing data the server returns. This guide is not a security review or a guarantee that every Jira deployment behaves the same way.
+Read-only mode limits actions exposed through this server, but it does not change the token's Jira permissions or prevent the AI host from processing data the server returns. Write-enabled mode permits the advertised mutations within those permissions. This guide is not a security review or a guarantee that every Jira deployment behaves the same way.
 
 ## References
 

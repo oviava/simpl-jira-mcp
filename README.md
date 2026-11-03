@@ -1,12 +1,14 @@
 # Jira MCP
 
-A local stdio MCP server for one Jira user's personal access token. The runtime targets self-managed Jira REST API v2 installations and exposes read-only tools.
+A local stdio MCP server for one Jira user's personal access token. The runtime targets self-managed Jira Server and Data Center REST API v2 installations. Reads are always available. Writes require an explicit opt-in.
 
 ## Run the server
 
 Follow [How to set up the Jira MCP server](docs/setup.md) to build it and pass `JIRA_URL` and `JIRA_KEY` through your MCP host. For host-specific steps, see [Connect Jira MCP to Codex or GitHub Copilot](docs/how-to-use-with-codex-and-copilot.md).
 
-The read-only server registers 22 tools for issue research, Agile boards and sprints, change-preparation metadata, worklogs, favorite filters, dashboards, attachment metadata, and bounded issue-field and comment recovery. Attachment-byte retrieval has a bounded implementation but remains unadvertised until live content-route compatibility is verified. Write tools are not registered, and `JIRA_ENABLE_WRITES=true` is rejected until they pass acceptance on a designated test issue.
+The read-only server registers 22 tools for issue research, Agile boards and sprints, change-preparation metadata, worklogs, favorite filters, dashboards, attachment metadata, and bounded issue-field and comment recovery. With `JIRA_ENABLE_WRITES=true`, it also registers five narrow tools for creation, focused updates, assignment, comments, and transitions. See [Write operations](docs/writes.md) for metadata discovery, revision checks, mentions, and uncertain outcomes. Attachment-byte retrieval remains unadvertised until live content-route compatibility is verified.
+
+[Write acceptance evidence](docs/write-acceptance.md) records the bounded live checks, generated test issues, and transition-comment compatibility limit.
 
 ## Design documents
 
