@@ -4,10 +4,12 @@ import {
   JiraError,
   type CallOptions,
 } from "./jira.js";
+import { mutationReceiptTooLarge } from "./jira/mutations.js";
 import { inputSchemas, outputSchemas, type ToolInput, type ToolName } from "./schemas.js";
 
 const MAX_ENCODED_RESULT_BYTES = 256 * 1024;
 const MAX_TOOL_OPERATION_MS = 60_000;
+const serverInfo = { name: "jira-mcp", version: "1.0.0" };
 const readAnnotations = {
   readOnlyHint: true,
   destructiveHint: false,
@@ -28,47 +30,69 @@ const mutationAnnotations = {
 } as const;
 
 type HandlerContext = { mcpReq: { signal: AbortSignal } };
-function textResult(text: string, structuredContent?: Record<string, unknown>): CallToolResult {
+
+// The modern SDK adds resultType and serverInfo on the wire. Budget for those
+// even on the legacy path so both protocol eras stay within the same cap.
+function fitsEncodedResult(result: CallToolResult): boolean {
+  return Buffer.byteLength(JSON.stringify({
+    ...result,
+    resultType: "complete",
+    _meta: { ...result._meta, "io.modelcontextprotocol/serverInfo": serverInfo },
+  }), "utf8") <= MAX_ENCODED_RESULT_BYTES;
+}
+
+function textResult(text: string, structuredContent?: Record<string, unknown>, oversized?: () => JiraError): CallToolResult {
   const content = [{ type: "text" as const, text }];
+  if (structuredContent !== undefined) {
+    const json = JSON.stringify(structuredContent);
+    if (text !== json) content.push({ type: "text", text: json });
+  }
   const result: CallToolResult = structuredContent === undefined
     ? { content }
     : { content, structuredContent };
-  const encoded = Buffer.byteLength(JSON.stringify(result), "utf8");
-  if (encoded > MAX_ENCODED_RESULT_BYTES) {
-    return {
-      isError: true,
-      content: [{
-        type: "text",
-        text: JSON.stringify({
-          kind: "response_too_large",
-          message: "The encoded MCP result exceeds the 256 KiB limit. Select fewer fields or a smaller page.",
-        }),
-      }],
-    };
+  if (!fitsEncodedResult(result)) {
+    return errorResult(oversized?.() ?? new JiraError({
+      kind: "response_too_large",
+      message: "The encoded MCP result exceeds the 256 KiB limit. Select fewer fields or a smaller page.",
+    }));
   }
   return result;
 }
 
 function errorResult(error: unknown): CallToolResult {
+  const text = error instanceof JiraError ? JSON.stringify(error.failure) : "Unexpected server error.";
+  const result: CallToolResult = { isError: true, content: [{ type: "text", text }] };
+  if (fitsEncodedResult(result)) return result;
+  // Upstream identifiers in an otherwise sanitized Jira error can be large.
+  // Retain the safe error code and guidance if its detailed form cannot fit.
   if (error instanceof JiraError) {
-    return { isError: true, content: [{ type: "text", text: JSON.stringify(error.failure) }] };
+    const bounded: CallToolResult = { isError: true, content: [{ type: "text", text: JSON.stringify({
+      kind: error.failure.kind,
+      message: error.failure.message,
+      detailsOmitted: true,
+    }) }] };
+    if (fitsEncodedResult(bounded)) return bounded;
   }
-  return { isError: true, content: [{ type: "text", text: "Unexpected server error." }] };
+  return { isError: true, content: [{ type: "text", text: "The Jira error details exceed the encoded MCP response limit." }] };
 }
 
 function toolHandler<I, O extends object>(
   invoke: (input: I, options: CallOptions) => Promise<O>,
   summary: (output: O) => string,
+  oversized?: (output: O) => JiraError,
 ): (input: I, context: HandlerContext) => Promise<CallToolResult> {
   return async (input, context) => {
     const deadline = AbortSignal.timeout(MAX_TOOL_OPERATION_MS);
     const signal = AbortSignal.any([context.mcpReq.signal, deadline]);
     try {
       const output = await invoke(input, { signal });
-      return textResult(summary(output), output as Record<string, unknown>);
+      return textResult(summary(output), output as Record<string, unknown>,
+        oversized === undefined ? undefined : () => oversized(output));
     } catch (error) {
       if (context.mcpReq.signal.aborted) throw error;
-      if (deadline.aborted && !(error instanceof JiraError && error.failure.kind === "unknown_outcome")) {
+      const hasMutationOutcome = error instanceof JiraError && (error.failure.kind === "unknown_outcome"
+        || (error.failure.kind === "response_too_large" && "outcome" in error.failure));
+      if (deadline.aborted && !hasMutationOutcome) {
         return errorResult(new JiraError({ kind: "timeout", message: "The Jira operation exceeded its 60-second deadline." }));
       }
       return errorResult(error);
@@ -89,12 +113,19 @@ function toolConfig<K extends ToolName>(
   };
 }
 
+function mutationHandler<I, O extends { data: Parameters<typeof mutationReceiptTooLarge>[0] }>(
+  invoke: (input: I, options: CallOptions) => Promise<O>,
+  summary: (output: O) => string,
+) {
+  return toolHandler(invoke, summary, output => mutationReceiptTooLarge(output.data));
+}
+
 export function createServer(jira: JiraClient, writesEnabled: boolean): McpServer {
   if (writesEnabled !== jira.writesEnabled) {
     throw new Error("The server write setting must match the Jira client configuration.");
   }
 
-  const server = new McpServer({ name: "jira-mcp", version: "1.0.0" }, {
+  const server = new McpServer(serverInfo, {
     capabilities: { tools: {} },
     cacheHints: {
       "tools/list": { ttlMs: 0, cacheScope: "private" },
@@ -170,19 +201,19 @@ export function createServer(jira: JiraClient, writesEnabled: boolean): McpServe
     output => `Returned ${output.data.returnedCount} attachments.`));
 
   if (writesEnabled) {
-    server.registerTool("jira_create_issue", toolConfig("jira_create_issue", "Create one issue using current project and issue-type field metadata.", createAnnotations), toolHandler(
+    server.registerTool("jira_create_issue", toolConfig("jira_create_issue", "Create one issue using current project and issue-type field metadata.", createAnnotations), mutationHandler(
       (input: ToolInput<"jira_create_issue">, options) => jira.createIssue(input, options),
       output => `${output.data.outcome === "confirmed" ? "Created" : "Creation outcome unknown"} issue${output.data.issueKey === undefined ? "." : ` ${output.data.issueKey}.`}`));
-    server.registerTool("jira_update_issue", toolConfig("jira_update_issue", "Update only selected fields after checking the current issue revision and edit metadata.", mutationAnnotations), toolHandler(
+    server.registerTool("jira_update_issue", toolConfig("jira_update_issue", "Update only selected fields after checking the current issue revision and edit metadata.", mutationAnnotations), mutationHandler(
       (input: ToolInput<"jira_update_issue">, options) => jira.updateIssue(input, options),
       output => `${output.data.outcome === "confirmed" ? "Updated" : "Update outcome unknown"} issue ${output.data.issueKey}.`));
-    server.registerTool("jira_assign_issue", toolConfig("jira_assign_issue", "Assign or unassign one issue after resolving and verifying the current Jira user identity.", mutationAnnotations), toolHandler(
+    server.registerTool("jira_assign_issue", toolConfig("jira_assign_issue", "Assign or unassign one issue after resolving and verifying the current Jira user identity.", mutationAnnotations), mutationHandler(
       (input: ToolInput<"jira_assign_issue">, options) => jira.assignIssue(input, options),
       output => `${output.data.outcome === "confirmed" ? "Assigned" : "Assignment outcome unknown"} issue ${output.data.issueKey}.`));
-    server.registerTool("jira_add_comment", toolConfig("jira_add_comment", "Add one native Jira wiki-text comment with verified native-user mentions and read it back.", createAnnotations), toolHandler(
+    server.registerTool("jira_add_comment", toolConfig("jira_add_comment", "Add one native Jira wiki-text comment with verified native-user mentions and read it back.", createAnnotations), mutationHandler(
       (input: ToolInput<"jira_add_comment">, options) => jira.addComment(input, options),
       output => `${output.data.outcome === "confirmed" ? "Added" : "Comment outcome unknown"} comment on issue ${output.data.issueKey}.`));
-    server.registerTool("jira_transition_issue", toolConfig("jira_transition_issue", "Run one caller-selected transition currently available to this issue, using current transition field metadata.", mutationAnnotations), toolHandler(
+    server.registerTool("jira_transition_issue", toolConfig("jira_transition_issue", "Run one caller-selected transition currently available to this issue, using current transition field metadata.", mutationAnnotations), mutationHandler(
       (input: ToolInput<"jira_transition_issue">, options) => jira.transitionIssue(input, options),
       output => `${output.data.outcome === "confirmed" ? "Transitioned" : "Transition outcome unknown"} issue ${output.data.issueKey}.`));
   }

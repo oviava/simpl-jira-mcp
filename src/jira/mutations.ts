@@ -207,6 +207,39 @@ export function snapshotForMutation(snapshot: IssueSnapshot | null): MutationSna
   };
 }
 
+// A receipt is constructed only after dispatch. Losing it is not evidence
+// that the write failed, and must never prompt an automatic retry.
+export function mutationReceiptTooLarge(data: {
+  operation: MutationOperation;
+  outcome: MutationData["outcome"];
+  issueKey?: string | undefined;
+  issueId?: string | undefined;
+  comment?: { id: string } | undefined;
+  reconciliation?: { projectKey?: string | undefined } | undefined;
+}): JiraError {
+  const issueKey = data.issueKey;
+  const issueId = data.issueId;
+  const commentId = data.comment?.id;
+  const projectKey = data.reconciliation?.projectKey;
+  const guidance = data.operation === "add_comment" || data.operation === "transition_issue"
+    ? "Verify the issue with jira_get_issue and its comments with jira_list_comments (jira_read_comment for a known comment ID)."
+    : data.operation === "create_issue" && issueKey === undefined
+      ? "Search the original project with jira_search_issues using the original submission details."
+      : "Verify the issue and requested fields with jira_get_issue, or inspect them directly in Jira if the read is also too large.";
+  return new JiraError({
+    kind: "response_too_large",
+    operation: data.operation,
+    outcome: data.outcome,
+    message: (data.outcome === "confirmed"
+      ? "Jira confirmed the mutation, but its receipt exceeds the MCP response limit. Do not repeat the write. "
+      : "The mutation outcome is unknown and its receipt exceeds the MCP response limit. Do not retry without reconciling. ") + guidance,
+    ...(issueKey === undefined ? {} : { issueKey }),
+    ...(issueId === undefined || issueId.length > 128 ? {} : { issueId }),
+    ...(commentId === undefined || commentId.length > 128 ? {} : { commentId }),
+    ...(projectKey === undefined ? {} : { projectKey }),
+  });
+}
+
 export function finalizeMutation<K extends WriteToolName>(
   context: JiraContext,
   tool: K,
@@ -223,10 +256,7 @@ export function finalizeMutation<K extends WriteToolName>(
     omissions: [],
   };
   if (byteLength(result) > MAX_TOOL_BYTES) {
-    throw new JiraError({
-      kind: "response_too_large",
-      message: "The bounded mutation receipt exceeded the MCP response limit.",
-    });
+    throw mutationReceiptTooLarge(data);
   }
   const parsed = outputSchemas[tool].safeParse(result);
   if (!parsed.success) throw unexpected("mutation result did not match its output schema");

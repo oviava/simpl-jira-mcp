@@ -63,6 +63,16 @@ export type JiraFailure =
   | { kind: "throttled"; message: string; retryAfterMs?: number }
   | { kind: "timeout" | "unavailable" | "unexpected_response" | "response_too_large"; message: string }
   | {
+    kind: "response_too_large";
+    message: string;
+    operation: string;
+    outcome: "confirmed" | "unknown";
+    issueKey?: string;
+    issueId?: string;
+    commentId?: string;
+    projectKey?: string;
+  }
+  | {
     kind: "result_too_large";
     message: string;
     resource: { kind: "issue"; issueKey: IssueKey } | { kind: "catalog_item"; tool: ToolName; id: string; startAt: number };

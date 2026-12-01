@@ -3,10 +3,9 @@ import { JiraError, unexpected } from "./core.js";
 import type { CallOptions, JiraContext, ValueOmission } from "./core.js";
 import { boardIdSchema, outputSchemas, type ToolInput, type ToolOutput } from "../schemas.js";
 import {
-  MAX_TOOL_BYTES,
   array,
-  byteLength,
   createReadResult,
+  fitsMirroredReadResult,
   fitPageResult,
   fromUpstream,
   jsonRecord,
@@ -42,7 +41,7 @@ export async function getBoard(
   const { id: _id, name: _name, type: _type, ...configurationRaw } = raw;
   const data = { ...mapBoard(raw), configuration: jsonRecord(configurationRaw, "board configuration") };
   const result = createReadResult(data, context.baseUrl.toString());
-  if (byteLength(result) > MAX_TOOL_BYTES) {
+  if (!fitsMirroredReadResult(result)) {
     throw new JiraError({ kind: "response_too_large", message: "The board configuration exceeds the MCP response limit." });
   }
   return fromUpstream(outputSchemas.jira_get_board, result, "board detail");

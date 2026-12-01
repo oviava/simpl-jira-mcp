@@ -10,12 +10,11 @@ import {
   type ToolOutput,
 } from "../schemas.js";
 import {
-  MAX_TOOL_BYTES,
   array,
   asNamedValue,
-  byteLength,
   compareText,
   createReadResult,
+  fitsMirroredReadResult,
   fitPageResult,
   fromUpstream,
   jsonRecord,
@@ -152,7 +151,7 @@ export async function getProject(
     collections,
   };
   const result = createReadResult(output, context.baseUrl.toString());
-  if (byteLength(result) > MAX_TOOL_BYTES) {
+  if (!fitsMirroredReadResult(result)) {
     throw new JiraError({ kind: "response_too_large", message: "The project metadata exceeds the MCP response limit. Request fewer collections or a smaller page." });
   }
   return fromUpstream(outputSchemas.jira_get_project, result, "project result");

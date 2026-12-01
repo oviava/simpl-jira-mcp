@@ -10,7 +10,7 @@ import {
   type ToolOutput,
   type Updated,
 } from "../schemas.js";
-import { MAX_FIELD_BYTES, MAX_TOOL_BYTES, array, byteLength, jsonRecord, mappedUser, optionalString, record, requiredId, requiredString } from "./response.js";
+import { MAX_FIELD_BYTES, array, byteLength, fitsMirroredReadResult, jsonRecord, mappedUser, optionalString, record, requiredId, requiredString } from "./response.js";
 import type { ReadResult } from "./core.js";
 
 const defaultIssueFields = [
@@ -75,7 +75,7 @@ export function fitIssueResult<T extends { fields: Record<string, unknown>; key:
   result: ReadResult<T>,
 ): ReadResult<T> {
   let data = result.data;
-  while (byteLength({ ...result, data }) > MAX_TOOL_BYTES) {
+  while (!fitsMirroredReadResult({ ...result, data })) {
     const candidates = Object.entries(data.fields)
       .map(([fieldId, value]) => ({ fieldId, size: byteLength(value) }))
       .sort((left, right) => right.size - left.size);

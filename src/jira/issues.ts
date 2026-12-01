@@ -9,11 +9,10 @@ import {
   type ToolOutput,
 } from "../schemas.js";
 import {
-  MAX_TOOL_BYTES,
   array,
-  byteLength,
   compareText,
   createReadResult,
+  fitsMirroredReadResult,
   fitPageResult,
   fromUpstream,
   jsonRecord,
@@ -98,7 +97,7 @@ export async function readIssueField(
   }
   const rawValue = fields[input.fieldId];
   const result = createReadResult(makeTextWindow(rawValue, updated, input.offset, input.length), context.baseUrl.toString());
-  if (byteLength(result) > MAX_TOOL_BYTES) throw new JiraError({ kind: "response_too_large", message: "The requested text window exceeds the MCP response limit. Request a shorter window." });
+  if (!fitsMirroredReadResult(result)) throw new JiraError({ kind: "response_too_large", message: "The requested text window exceeds the MCP response limit. Request a shorter window." });
   return fromUpstream(outputSchemas.jira_read_issue_field, result, "issue field window");
 }
 

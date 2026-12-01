@@ -120,6 +120,14 @@ export function byteLength(value: unknown): number {
   return Buffer.byteLength(encoded ?? "null", "utf8");
 }
 
+// A structured read is sent twice: once as an object and once as a JSON
+// string inside TextContent. Include its extra escaping when packing pages
+// or omitting fields; leave headroom for the summary and MCP metadata.
+export function fitsMirroredReadResult(value: unknown): boolean {
+  const json = JSON.stringify(value);
+  return Buffer.byteLength(json, "utf8") + byteLength(json) <= MAX_TOOL_BYTES;
+}
+
 export function pageFromArray<T>(items: T[], startAt: number, maxResults: number): Page<T> {
   const pageItems = items.slice(startAt, startAt + maxResults);
   const total = items.length;
@@ -234,7 +242,7 @@ export function catalogItemId(value: unknown): string {
 
 export function fitPageResult<T>(result: ReadResult<Page<T>>, tool: ToolName): ReadResult<Page<T>> {
   let page = result.data;
-  while (byteLength({ ...result, data: page }) > MAX_TOOL_BYTES) {
+  while (!fitsMirroredReadResult({ ...result, data: page })) {
     if (page.items.length === 0) {
       throw new JiraError({
         kind: "response_too_large",
@@ -263,7 +271,7 @@ export function fitPageResult<T>(result: ReadResult<Page<T>>, tool: ToolName): R
 
 export function fitNestedPageResult<TItem, T extends { page: Page<TItem> }>(result: ReadResult<T>, tool: ToolName): ReadResult<T> {
   let current = result;
-  while (byteLength(current) > MAX_TOOL_BYTES) {
+  while (!fitsMirroredReadResult(current)) {
     const page = current.data.page;
     if (page.items.length === 0) {
       throw new JiraError({ kind: "response_too_large", message: "The Jira metadata exceeds the MCP response limit. Request a smaller page." });

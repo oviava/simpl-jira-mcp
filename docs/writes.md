@@ -44,7 +44,7 @@ This timestamp check is not an atomic server-side compare-and-swap. Another acto
 
 Mutation results identify the configured instance, operation, issue, requested fields, observed before and after values, timestamps, and saved issue or comment IDs when known. Results are bounded and omit unrelated issue data. A local validation result is not a server-confirmed mutation.
 
-Large snapshot values use an explicit `truncated` marker rather than returning a full field. Recover the selected field through `jira_get_issue` or the bounded `jira_read_issue_field` windows. The receipt and saved identifiers remain available even when a value needs a separate read.
+Large snapshot values use an explicit `truncated` marker rather than returning a full field. Recover the selected field through `jira_get_issue` or the bounded `jira_read_issue_field` windows. The receipt and saved identifiers remain available even when a snapshot value needs a separate read. If the receipt itself cannot fit within the MCP response limit including both JSON representations, the tool returns a bounded `response_too_large` error with the operation, known outcome, and available bounded identifiers. `outcome: confirmed` means the mutation succeeded despite the delivery error; do not repeat it. `outcome: unknown` requires reconciliation before any retry.
 
 ## Retry and reconciliation
 

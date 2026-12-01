@@ -74,7 +74,8 @@ test("searchIssues preserves the installation path and returns a recoverable pag
 });
 
 test("result packing advances only by delivered issues and removes their stale omissions", async () => {
-  const fieldIds = Array.from({ length: 20 }, (_value, index) => `customfield_${index + 1}`);
+  // One issue fits the mirrored payload budget, but both together do not.
+  const fieldIds = Array.from({ length: 10 }, (_value, index) => `customfield_${index + 1}`);
   const restore = replaceFetch(async () => new Response(JSON.stringify({
     startAt: 0,
     total: 2,

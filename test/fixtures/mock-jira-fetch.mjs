@@ -28,6 +28,10 @@ globalThis.fetch = async (input, init = {}) => {
     body = { id: 172, name: "Kanban", type: "kanban", columnConfig: { columns: [{ name: "To Do" }] } };
   } else if (url.pathname === `${agileRoot}board/183/configuration`) {
     body = { id: 183, name: "Scrum", type: "scrum", columnConfig: { columns: [{ name: "To Do" }] } };
+  } else if (/^\/jira\/rest\/agile\/1\.0\/board\/[1-9][0-9]{4}\/configuration$/.test(url.pathname)) {
+    // Use the board ID to select the length of an escaped, UTF-8 test name.
+    const id = Number(url.pathname.split("/").at(-2));
+    body = { id, name: '"'.repeat(id) + "😀", type: "scrum", columnConfig: {} };
   } else if (url.pathname === `${agileRoot}board/183/issue`) {
     body = {
       startAt: 0, maxResults: 20, total: 1, isLast: true,
@@ -126,6 +130,17 @@ globalThis.fetch = async (input, init = {}) => {
           ] },
         }],
       };
+    } else if (url.searchParams.get("jql") === "project = LARGE") {
+      const startAt = Number(url.searchParams.get("startAt"));
+      const maxResults = Number(url.searchParams.get("maxResults"));
+      const issues = Array.from({ length: 3 }, (_, index) => ({
+        id: String(10050 + index), key: `LARGE-${index + 1}`,
+        fields: {
+          updated: "2026-10-02T09:14:00.000+0000",
+          ...Object.fromEntries(Array.from({ length: 5 }, (_, field) => [`customfield_${field + 1}`, '\"\n😀\\'.repeat(1000)])),
+        },
+      }));
+      body = { startAt, maxResults, total: issues.length, issues: issues.slice(startAt, startAt + maxResults) };
     } else {
       body = {
         startAt: Number(url.searchParams.get("startAt")),

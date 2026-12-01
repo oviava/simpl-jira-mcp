@@ -3,10 +3,10 @@ import type { CallOptions, JiraContext, ValueOmission } from "./core.js";
 import { commentIdSchema, outputSchemas, updatedSchema, type ToolInput, type ToolOutput } from "../schemas.js";
 import {
   MAX_FIELD_BYTES,
-  MAX_TOOL_BYTES,
   array,
   byteLength,
   createReadResult,
+  fitsMirroredReadResult,
   fitPageResult,
   fromUpstream,
   makeTextWindow,
@@ -101,7 +101,7 @@ export async function readComment(
         makeTextWindow(rawBody, updated, input.offset, input.length),
         context.baseUrl.toString(),
       );
-      if (byteLength(result) > MAX_TOOL_BYTES) {
+      if (!fitsMirroredReadResult(result)) {
         throw new JiraError({ kind: "response_too_large", message: "The requested comment window exceeds the MCP response limit. Request a shorter window." });
       }
       return fromUpstream(outputSchemas.jira_read_comment, result, "comment window");

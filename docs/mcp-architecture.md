@@ -132,7 +132,7 @@ The following built-in limits make the plan concrete. Fake-service tests cover t
 - At most four requests are active per process. Waiting requests observe cancellation. Release permits after response consumption or failure, and do not hold them while sleeping between retries.
 - Read operations can retry 429 and transient 502, 503, or 504 at most twice. Retry waits total at most five seconds and stay inside the deadlines. If `Retry-After` cannot be honored within that allowance, return throttling without retrying early. Other failures do not retry.
 - Stream-count decoded HTTP JSON bytes before parsing, with an 8 MiB cap. Set `redirect: "manual"`. Reject redirects, HTML login pages, invalid JSON, and unexpected response shapes explicitly.
-- Bound serialized tool inputs at 128 KiB before Jira I/O. Bound domain read results at 220 KiB, leaving room for concise text and MCP metadata inside a final 256 KiB result. Measure the complete SDK encoding for both supported protocol eras during integration tests.
+- Bound serialized tool inputs at 128 KiB before Jira I/O. Pack registered read results using a 220 KiB budget for both the structured payload and its escaped JSON text mirror together, leaving room for summaries and MCP metadata within the final 256 KiB result. The adapter measures the encoded result including the modern SDK metadata (also budgeting for it on legacy calls).
 - List arguments default to 20 and allow at most 100. Selected fields allow at most 50. Text windows default to 4,000 Unicode code points and allow at most 8,000.
 
 The Jira client owns projection and recovery because it knows the operation's semantics. It removes only whole list items from a page. The next offset advances by the count actually delivered, so fetched but omitted items remain reachable. If even one item cannot fit, preserve its identifier and return `result_too_large`; never advance past it with an empty success.
@@ -147,7 +147,7 @@ Embedded changelog has a separate completeness contract and no advertised next o
 
 The client translates HTTP status, endpoint context, and parse failures into a sanitized `JiraFailure`. Distinguish invalid JQL or fields, rejected credentials, denied access, missing or hidden resources, throttling, timeout, unavailable upstream, invalid response, size limits, changed text, stale edits, incomplete metadata, and unknown mutation outcomes. A 404 does not prove nonexistence. Do not include arbitrary upstream bodies, token values, or authorization headers in an error.
 
-Operational failures become `isError=true` tool results containing safe error codes and guidance. Unexpected internal failures get a generic message. The SDK owns malformed protocol requests. Its documented schema validation rejects invalid tool arguments before the handler runs, and output schemas validate structured output. [SDK tools](https://ts.sdk.modelcontextprotocol.io/v2/servers/tools.html).
+Successful structured tool results include exactly one standalone text block containing the same serialized JSON as `structuredContent`, alongside the existing human-readable summary. Both supported protocol eras use this contract. Operational failures become `isError=true` tool results containing safe error codes and guidance. Unexpected internal failures get a generic message. The SDK owns malformed protocol requests. Its documented schema validation rejects invalid tool arguments before the handler runs, and output schemas validate structured output. [SDK tools](https://ts.sdk.modelcontextprotocol.io/v2/servers/tools.html).
 
 Pass `ctx.mcpReq.signal` into every operation, queue wait, retry wait, and fetch. The SDK aborts it on cancellation and disconnect and discards a cancelled call's response. Release timers and permits during unwinding. [SDK cancellation](https://ts.sdk.modelcontextprotocol.io/v2/servers/logging-progress-cancellation.html).
 
@@ -169,7 +169,7 @@ A required `expectedUpdated` check detects stale reads before an edit, assignmen
 
 Never automatically retry mutations. Before dispatch, errors have a known no-write outcome. After dispatch, lost responses, timeouts, cancellation, and ambiguous upstream failures produce an explicit unknown outcome with read-only reconciliation guidance. A cancelled or disconnected host might never receive this result; it must reconcile before repeating a write.
 
-An acknowledged receipt means Jira accepted the request. Readback failure must not look like a known failed mutation. Return real issue and comment IDs when supplied or verified, even if later verification fails. Creation and comment reconciliation are best effort because no durable deduplication token exists.
+An acknowledged receipt means Jira accepted the request. Readback failure must not look like a known failed mutation. Return real issue and comment IDs when supplied or verified, even if later verification fails. Creation and comment reconciliation are best effort because no durable deduplication token exists. If a post-dispatch receipt exceeds the domain or encoded-result limit, `response_too_large` includes the known mutation `outcome`, operation, bounded identifiers when available, and read-only reconciliation guidance. This is a receipt-delivery error, not evidence of a failed mutation.
 
 ## Verification and implementation order
 
