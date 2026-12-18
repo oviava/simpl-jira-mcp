@@ -50,11 +50,32 @@ The server does not load a local `.env` file automatically. A local launcher may
 
 Leave `JIRA_ENABLE_WRITES` unset or set it to `false` for read-only mode. Set it to the exact string `true` to enable writes, then restart the MCP process and refresh tool discovery. Invalid values fail startup. There is one configured Jira instance per process; changing instances requires restarting with a different `JIRA_URL`.
 
-Read-only discovery lists 22 tools. Write-enabled discovery adds `jira_create_issue`, `jira_update_issue`, `jira_assign_issue`, `jira_add_comment`, and `jira_transition_issue`. Write operations also enforce the opt-in below the MCP registration layer, so a hidden tool or direct client call cannot bypass read-only mode. The server does not add deletion, bulk mutations, attachment uploads, worklog writes, or arbitrary HTTP tools.
+Read-only discovery lists 19 tools. Write-enabled discovery adds `create_issue`, `update_issue`, `assign_issue`, `add_comment`, and `transition_issue`. Write operations also enforce the opt-in below the MCP registration layer, so a hidden tool or direct client call cannot bypass read-only mode. The server does not add deletion, bulk mutations, attachment uploads, worklog writes, or arbitrary HTTP tools.
 
-Call `jira_get_access` to inspect the configured instance, effective capability, user, server version, and permissions for a project or issue. An enabled tool is not proof of Jira permission or human approval. The MCP host owns approval policy, and Jira remains authoritative for permissions and validators.
+Call `get_access` to inspect the effective capability, user, server version, and permissions for a project or issue. An enabled tool is not proof of Jira permission or human approval. The MCP host owns approval policy, and Jira remains authoritative for permissions and validators.
 
 See [Write operations](writes.md) before enabling writes. In particular, do not repeat a timed-out mutation without reconciling its outcome.
+
+## Restrict tool discovery
+
+Tool registration is scoped to the process and its configured Jira token. Set `JIRA_TOOLSETS` to enable only the features this caller needs. Set `JIRA_ALLOWED_TOOLS` to a comma-separated allowlist of public tool names when the credential should have a narrower tool scope. An empty allowlist exposes zero tools. Configure these environment settings in the trusted launcher that supplies the token. Use a separate launch configuration for each token with a different scope. Jira checks resource permissions at call time.
+
+Pass one quoted query argument after the script path to narrow a launch further. For example, this launch exposes only read tools from the selected toolsets.
+
+```sh
+node dist/index.js '?read_only=true&toolsets=issues,activity'
+```
+
+| Toolset | Workflows |
+| --- | --- |
+| `issues` | JQL search, issue details, issue field recovery |
+| `activity` | Comments, worklogs, remote links, attachment metadata, comment recovery |
+| `catalogs` | Access checks, projects, fields, favourite filters, dashboards |
+| `agile` | Boards, board issues, sprints |
+| `issue_metadata` | Create and edit metadata, assignable users, available transitions |
+| `writes` | Create, update, assign, comment, transition |
+
+The query intersects the configured allowlists and write opt-in. `read_only=false` leaves those settings in force. Unknown tool or toolset names and invalid query settings fail startup. Both discovery and dispatch use the resulting tool list.
 
 ## Check the architecture files
 

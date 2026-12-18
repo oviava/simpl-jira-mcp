@@ -222,10 +222,10 @@ export function mutationReceiptTooLarge(data: {
   const commentId = data.comment?.id;
   const projectKey = data.reconciliation?.projectKey;
   const guidance = data.operation === "add_comment" || data.operation === "transition_issue"
-    ? "Verify the issue with jira_get_issue and its comments with jira_list_comments (jira_read_comment for a known comment ID)."
+    ? "Verify the issue and check its saved comments."
     : data.operation === "create_issue" && issueKey === undefined
-      ? "Search the original project with jira_search_issues using the original submission details."
-      : "Verify the issue and requested fields with jira_get_issue, or inspect them directly in Jira if the read is also too large.";
+      ? "Search the original project using the original submission details."
+      : "Verify the issue and requested fields in Jira.";
   return new JiraError({
     kind: "response_too_large",
     operation: data.operation,
@@ -488,8 +488,8 @@ export function validateTransitionFields(
   suppliedComment = false,
 ): void {
   if (Object.hasOwn(values, "assignee")) {
-    throw localFieldFailure("Assignment is separate from transitions; use jira_assign_issue.", {
-      assignee: "Remove assignee from transition fields and use jira_assign_issue.",
+    throw localFieldFailure("Assignment is separate from transitions; use assign_issue.", {
+      assignee: "Remove assignee from transition fields and use assign_issue.",
     });
   }
   const fields = record(rawFields, "transition fields");

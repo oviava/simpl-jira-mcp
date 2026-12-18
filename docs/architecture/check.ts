@@ -23,7 +23,6 @@ function catalogKeys(source: string, declaration: string): string[] {
 const schemas = read("docs/architecture/schemas.ts");
 const contracts = read("docs/architecture/contracts.ts");
 const runtimeSchemas = read("src/schemas.ts");
-const runtimeServer = read("src/server.ts");
 const toolData = contracts.match(/export type ToolData = \{([\s\S]*?)\n\};/);
 requireCheck(toolData !== null, "ToolData declaration is missing");
 const inputs = [...schemas.matchAll(/^  (jira_[a-z_]+):/gm)].map(match => match[1]);
@@ -35,24 +34,13 @@ requireCheck(same(inputs) === same(methods), "Client signatures and tool catalog
 
 const runtimeInputs = catalogKeys(runtimeSchemas, "inputSchemas");
 const runtimeOutputs = catalogKeys(runtimeSchemas, "outputSchemas");
-const registered = [...runtimeServer.matchAll(/server\.registerTool\("(jira_[a-z_]+)"\s*,\s*toolConfig\("(jira_[a-z_]+)"/g)];
-const registeredNames = registered.map(match => match[1] ?? "");
 requireCheck(same(runtimeInputs) === same(runtimeOutputs), "Runtime input and output catalogs differ");
-requireCheck(registered.length === registeredNames.length && new Set(registeredNames).size === registeredNames.length,
-  "Runtime tool registrations are missing, malformed, or duplicated");
-requireCheck(registered.every(match => match[1] === match[2]), "A registered tool uses a different schema key");
-requireCheck(registeredNames.every(name => runtimeInputs.includes(name)), "A registered tool has no runtime schemas");
 
+// The stdio integration tests check the public list and dispatch.
 // Issue-link writes remain outside the five-operation write implementation.
 const gatedWrites = ["jira_link_issues"];
 const stagedOnly = inputs.filter(name => !runtimeInputs.includes(name));
-const unadvertisedRuntimeTools = runtimeInputs.filter(name => !registeredNames.includes(name));
 requireCheck(same(stagedOnly) === same(gatedWrites), "Staged/runtime gaps differ from the deferred issue-link tool");
-requireCheck(same(unadvertisedRuntimeTools) === same(["jira_read_attachment"]),
-  "Unregistered runtime tools differ from the attachment gate");
-requireCheck(same(registeredNames) === same(runtimeInputs.filter(name => !unadvertisedRuntimeTools.includes(name))),
-  "Registered runtime tools differ from the declared attachment gate");
-
 const sourceFiles = readdirSync(sketchDir).filter(file => file.endsWith(".ts"));
 for (const file of sourceFiles) {
   const result = spawnSync(process.execPath, ["--check", resolve(sketchDir, file)], { encoding: "utf8" });
@@ -82,8 +70,6 @@ console.log(JSON.stringify({
   stagedContracts: inputs.length,
   runtimeInputSchemas: runtimeInputs.length,
   runtimeOutputSchemas: runtimeOutputs.length,
-  registeredTools: registeredNames.length,
-  unadvertisedRuntimeTools,
   unimplementedStagedTools: stagedOnly,
   documentsChecked: documents.length,
   investigationEvidence: "valid JSON", typeCompilation: "not verified",

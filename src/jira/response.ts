@@ -4,6 +4,7 @@ import type { Page, PageEvidence, ReadResult, ValueOmission } from "./core.js";
 import { userNameSchema, type JsonValue, type ToolName, type Updated } from "../schemas.js";
 
 export const MAX_TOOL_BYTES = 220 * 1024;
+const MAX_MIRRORED_READ_BYTES = 56 * 1024;
 export const MAX_FIELD_BYTES = 12 * 1024;
 
 export function record(value: unknown, label: string): Record<string, unknown> {
@@ -125,7 +126,7 @@ export function byteLength(value: unknown): number {
 // or omitting fields; leave headroom for the summary and MCP metadata.
 export function fitsMirroredReadResult(value: unknown): boolean {
   const json = JSON.stringify(value);
-  return Buffer.byteLength(json, "utf8") + byteLength(json) <= MAX_TOOL_BYTES;
+  return Buffer.byteLength(json, "utf8") + byteLength(json) <= MAX_MIRRORED_READ_BYTES;
 }
 
 export function pageFromArray<T>(items: T[], startAt: number, maxResults: number): Page<T> {

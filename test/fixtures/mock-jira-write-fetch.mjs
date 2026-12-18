@@ -1,3 +1,5 @@
+import { appendFileSync } from "node:fs";
+
 const serverOrigin = "https://jira.example.com";
 const apiRoot = "/jira/rest/api/2/";
 const issueKey = "SIMPL-42";
@@ -20,6 +22,7 @@ function json(body, statusCode = 200) {
 }
 
 globalThis.fetch = async (input, init = {}) => {
+  if (process.env.MOCK_JIRA_COUNTER) appendFileSync(process.env.MOCK_JIRA_COUNTER, "1");
   const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
   const url = new URL(rawUrl);
   const headers = new Headers(init.headers);

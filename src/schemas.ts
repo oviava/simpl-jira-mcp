@@ -105,7 +105,7 @@ const transitionFields = mutationFieldsSchema.superRefine((value, context) => {
     context.addIssue({
       code: "custom",
       path: ["assignee"],
-      message: "Use jira_assign_issue for assignment; transition fields cannot set assignee",
+      message: "Transition fields cannot set assignee. Use assign_issue.",
     });
   }
 });

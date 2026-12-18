@@ -85,7 +85,7 @@ test("result packing advances only by delivered issues and removes their stale o
       fields: {
         updated: "2026-10-02T09:14:00.000+0000",
         description: "y".repeat(13_000),
-        ...Object.fromEntries(fieldIds.map(fieldId => [fieldId, "x".repeat(10_000)])),
+        ...Object.fromEntries(fieldIds.map(fieldId => [fieldId, "x".repeat(2_000)])),
       },
     })),
   }), { headers: { "content-type": "application/json" } }));

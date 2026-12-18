@@ -75,7 +75,7 @@ This example is for local VS Code sessions. If you use Copilot's remote Agent Ho
 
 ## 5. Choose read-only or write-enabled mode
 
-Leave `JIRA_ENABLE_WRITES` set to `false` for the default 22 read tools. To enable the five [write operations](writes.md), set it to `true`, restart the server, and refresh the host's tool list. Check `jira_get_access` for the configured instance, effective write capability, and scoped Jira permissions.
+Leave `JIRA_ENABLE_WRITES` set to `false` for the default 19 read tools. To enable the five [write operations](writes.md), set it to `true`, restart the server, and refresh the host's tool list. Check `get_access` for the effective write capability, and scoped Jira permissions.
 
 The write opt-in does not grant Jira permissions or replace the host's approval prompts. Keep credentials isolated as above, and enable writes only for a Jira account and instance you intend to change.
 

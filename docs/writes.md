@@ -8,11 +8,11 @@ The supported target is self-managed Jira Server or Data Center with platform RE
 
 Use the existing research tools rather than copying IDs from another installation:
 
-- `jira_get_access` reports the instance, effective write capability, authenticated user, server version, and permissions for the requested scope.
-- `jira_get_create_metadata` lists current issue types, then required fields, schemas, allowed values, and any server-reported defaults for a project and issue type. Follow every metadata page.
-- `jira_get_edit_metadata` reports the fields currently editable on a particular issue.
-- `jira_find_assignable_users` searches identities assignable in the target project or issue. An identity is not a display name.
-- `jira_list_transitions` reports transitions currently available to the authenticated user for that issue, their destination statuses, and transition field metadata.
+- `get_access` reports the effective write capability, authenticated user, server version, and permissions for the requested scope.
+- `get_create_metadata` lists current issue types, then required fields, schemas, allowed values, and any server-reported defaults for a project and issue type. Follow every metadata page.
+- `get_edit_metadata` reports the fields currently editable on a particular issue.
+- `find_assignable_users` searches identities assignable in the target project or issue. An identity is not a display name.
+- `list_transitions` reports transitions currently available to the authenticated user for that issue, their destination statuses, and transition field metadata.
 
 Callers supply explicit fields using the current Jira field IDs and wire values from metadata. Standard and custom fields use the same path. Team, sprint, epic relationship, and other custom fields are supported when the installation exposes them in the applicable metadata and accepts their values. The server does not choose field mappings or infer options from display names.
 
@@ -24,11 +24,11 @@ Some self-managed workflows accept a transition request but ignore its optional 
 
 | Tool | Purpose |
 | --- | --- |
-| `jira_create_issue` | Create one caller-selected issue type with explicit fields. Return its saved ID, key, and browse URL. |
-| `jira_update_issue` | Replace only the explicitly requested editable fields. Do not send unrelated values. |
-| `jira_assign_issue` | Assign a resolved, assignable identity, or explicitly unassign. |
-| `jira_add_comment` | Save a bounded native comment with optional real mentions and read it back. |
-| `jira_transition_issue` | Execute one caller-selected available transition, with its fields and optional comment, then read the resulting status. |
+| `create_issue` | Create one caller-selected issue type with explicit fields. Return its saved ID, key, and browse URL. |
+| `update_issue` | Replace only the explicitly requested editable fields. Do not send unrelated values. |
+| `assign_issue` | Assign a resolved, assignable identity, or explicitly unassign. |
+| `add_comment` | Save a bounded native comment with optional real mentions and read it back. |
+| `transition_issue` | Execute one caller-selected available transition, with its fields and optional comment, then read the resulting status. |
 
 Use assignment for assignee changes and transitions for status changes, not ordinary field updates. Mentioning someone does not assign the issue. Native self-managed mentions use the resolved login identity in `[~username]`, not the display name. Mention lookup and assignability are separate checks.
 
@@ -44,7 +44,7 @@ This timestamp check is not an atomic server-side compare-and-swap. Another acto
 
 Mutation results identify the configured instance, operation, issue, requested fields, observed before and after values, timestamps, and saved issue or comment IDs when known. Results are bounded and omit unrelated issue data. A local validation result is not a server-confirmed mutation.
 
-Large snapshot values use an explicit `truncated` marker rather than returning a full field. Recover the selected field through `jira_get_issue` or the bounded `jira_read_issue_field` windows. The receipt and saved identifiers remain available even when a snapshot value needs a separate read. If the receipt itself cannot fit within the MCP response limit including both JSON representations, the tool returns a bounded `response_too_large` error with the operation, known outcome, and available bounded identifiers. `outcome: confirmed` means the mutation succeeded despite the delivery error; do not repeat it. `outcome: unknown` requires reconciliation before any retry.
+Large snapshot values use an explicit `truncated` marker rather than returning a full field. Recover the selected field through `get_issue` or the bounded `read_issue_field` windows. The receipt and saved identifiers remain available even when a snapshot value needs a separate read. If the receipt itself cannot fit within the MCP response limit of 64 KiB, the tool returns a bounded `response_too_large` error with the operation, known outcome, and available bounded identifiers. `outcome: confirmed` means the mutation succeeded despite the delivery error; do not repeat it. `outcome: unknown` requires reconciliation before any retry.
 
 ## Retry and reconciliation
 
@@ -52,8 +52,8 @@ The transport never automatically retries a mutation. A timeout, connection loss
 
 Do not treat an unknown outcome as a failed write and immediately resubmit:
 
-1. Read the issue and its selected fields with `jira_get_issue`. Request changelog data when useful, and respect its reported completeness.
-2. Read a known comment ID with `jira_read_comment`. To locate a comment whose response was lost, page through `jira_list_comments` and compare the saved body, author, and creation time with the original submission.
+1. Read the issue and its selected fields with `get_issue`. Request changelog data when useful, and respect its reported completeness.
+2. Read a known comment ID with `read_comment`. To locate a comment whose response was lost, page through `list_issue_activity` with `kind: "comments"` and compare the saved body, author, and creation time with the original submission.
 3. For an uncertain create, search using the original project, issue type, summary, and submission time. Use a caller-chosen unique label or text marker if reliable correlation matters.
 4. Decide whether the observed state establishes success before attempting another mutation.
 

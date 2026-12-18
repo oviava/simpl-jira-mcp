@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { resolve } from "node:path";
+import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/client";
 import { getDefaultEnvironment, StdioClientTransport } from "@modelcontextprotocol/client/stdio";
@@ -7,42 +9,39 @@ import { JiraClient, readConfig } from "../src/jira.js";
 import { createServer } from "../src/server.js";
 
 const expectedToolNames = [
-  "jira_get_access",
-  "jira_list_projects",
-  "jira_get_project",
-  "jira_list_fields",
-  "jira_search_issues",
-  "jira_get_issue",
-  "jira_list_comments",
-  "jira_list_remote_links",
-  "jira_list_transitions",
-  "jira_read_issue_field",
-  "jira_read_comment",
-  "jira_list_boards",
-  "jira_get_board",
-  "jira_list_board_issues",
-  "jira_list_sprints",
-  "jira_get_create_metadata",
-  "jira_get_edit_metadata",
-  "jira_find_assignable_users",
-  "jira_list_worklogs",
-  "jira_list_favourite_filters",
-  "jira_list_dashboards",
-  "jira_list_attachments",
+  "get_access",
+  "list_projects",
+  "get_project",
+  "list_fields",
+  "search_issues",
+  "get_issue",
+  "list_issue_activity",
+  "list_transitions",
+  "read_issue_field",
+  "read_comment",
+  "list_boards",
+  "get_board",
+  "list_board_issues",
+  "list_sprints",
+  "get_create_metadata",
+  "get_edit_metadata",
+  "find_assignable_users",
+  "list_favourite_filters",
+  "list_dashboards",
 ];
 const expectedWriteToolNames = [
-  "jira_create_issue",
-  "jira_update_issue",
-  "jira_assign_issue",
-  "jira_add_comment",
-  "jira_transition_issue",
+  "create_issue",
+  "update_issue",
+  "assign_issue",
+  "add_comment",
+  "transition_issue",
 ];
 
 type ToolResult = Awaited<ReturnType<Client["callTool"]>>;
 
 function assertEncodedLimit(result: ToolResult): void {
   // The client normalizes away the modern wire discriminator.
-  assert.ok(Buffer.byteLength(JSON.stringify({ ...result, resultType: "complete" }), "utf8") <= 256 * 1024);
+  assert.ok(Buffer.byteLength(JSON.stringify({ ...result, resultType: "complete" }), "utf8") <= 64 * 1024);
 }
 
 function structured<T>(result: ToolResult): T {
@@ -53,13 +52,26 @@ function structured<T>(result: ToolResult): T {
     if (block.type !== "text") continue;
     try { parsedBlocks.push(JSON.parse(block.text)); } catch { /* human-readable summary */ }
   }
-  assert.deepEqual(parsedBlocks, [result.structuredContent], "Expected exactly one standalone JSON mirror");
+  assert.deepEqual(parsedBlocks, result._meta?.["io.modelcontextprotocol/serverInfo"]
+    ? [] : [result.structuredContent], "Only legacy clients need a JSON text mirror");
   assertEncodedLimit(result);
   return result.structuredContent as T;
 }
 
-function checkedCalls(client: Client, exercised: Set<string>) {
+function makeCounter() {
+  const directory = mkdtempSync(join(tmpdir(), "jira-mcp-test-"));
+  const file = join(directory, "backend-calls");
+  writeFileSync(file, "");
+  return { file, count: () => statSync(file).size, close: () => rmSync(directory, { recursive: true }) };
+}
+
+function checkedCalls(client: Client, exercised: Set<string>, countBackendCalls: () => number) {
   return async (params: Parameters<Client["callTool"]>[0]) => {
+    const before = countBackendCalls();
+    const invalid = await client.callTool({ ...params, arguments: { ...params.arguments, unexpected: true } });
+    assert.equal(invalid.isError, true);
+    assert.match(JSON.stringify(invalid.content), /Unknown argument keys/);
+    assert.equal(countBackendCalls(), before, `${params.name} reached Jira with unknown arguments`);
     const result = await client.callTool(params);
     if (!result.isError) {
       structured(result);
@@ -73,6 +85,7 @@ function checkedCalls(client: Client, exercised: Set<string>) {
 
 async function callThroughStdio(modern: boolean, writesEnabled: boolean): Promise<void> {
   const root = process.cwd();
+  const counter = makeCounter();
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: ["--import", resolve(root, "test/fixtures/mock-jira-fetch.mjs"), resolve(root, "dist/index.js")],
@@ -82,6 +95,7 @@ async function callThroughStdio(modern: boolean, writesEnabled: boolean): Promis
       JIRA_URL: "https://jira.example.com/jira",
       JIRA_KEY: "test-token",
       JIRA_ENABLE_WRITES: String(writesEnabled),
+      MOCK_JIRA_COUNTER: counter.file,
     },
     stderr: "pipe",
   });
@@ -103,14 +117,28 @@ async function callThroughStdio(modern: boolean, writesEnabled: boolean): Promis
 
     const listing = await client.listTools();
     const exercised = new Set<string>();
-    const callTool = checkedCalls(client, exercised);
+    const callTool = checkedCalls(client, exercised, counter.count);
     assert.deepEqual(listing.tools.map(tool => tool.name), writesEnabled ? [...expectedToolNames, ...expectedWriteToolNames] : expectedToolNames);
     if (!writesEnabled) {
       await assert.rejects(callTool({
-        name: "jira_add_comment",
+        name: "add_comment",
         arguments: { issueKey: "SIMPL-42", body: "Writes are disabled." },
-      }), /Tool jira_add_comment not found/);
+      }), /Tool add_comment not found/);
     }
+    assert.ok(listing.tools.length < 25);
+    assert.ok(Math.ceil(Buffer.byteLength(JSON.stringify(listing)) / 4) < 6_000);
+    for (const tool of listing.tools) {
+      assert.match(tool.name, /^[a-z]+_[a-z_]+$/);
+      assert.ok(tool.description && tool.description.length < 250);
+      assert.equal(tool.annotations?.openWorldHint, true);
+      assert.equal(typeof tool.annotations?.destructiveHint, "boolean");
+      assert.equal(tool.inputSchema.type, "object");
+      assert.equal(tool.inputSchema.additionalProperties, false);
+      assert.equal("anyOf" in tool.inputSchema, false);
+      assert.equal("oneOf" in tool.inputSchema, false);
+    }
+    const activity = listing.tools.find(tool => tool.name === "list_issue_activity");
+    assert.deepEqual(Object.keys(activity?.inputSchema.properties ?? {}).sort(), ["issueKey", "kind", "maxResults", "startAt"]);
     const listCacheHint = listing as typeof listing & { ttlMs?: number; cacheScope?: string };
     if (modern) {
       assert.equal(listCacheHint.ttlMs, 0);
@@ -121,7 +149,7 @@ async function callThroughStdio(modern: boolean, writesEnabled: boolean): Promis
     }
 
     const access = structured<{ data: { user: { displayName: string }; scope: { kind: string }; permissions: Record<string, string> } }>(
-      await callTool({ name: "jira_get_access", arguments: { projectKey: "SIMPL" } }),
+      await callTool({ name: "get_access", arguments: { projectKey: "SIMPL" } }),
     );
     assert.deepEqual(access.data, {
       user: { displayName: "Test User", name: "test.user", active: true },
@@ -144,16 +172,16 @@ async function callThroughStdio(modern: boolean, writesEnabled: boolean): Promis
     assert.equal(JSON.stringify(access).includes("private@example.com"), false);
 
     const projects = structured<{ data: { items: Array<{ key: string; name: string }> } }>(
-      await callTool({ name: "jira_list_projects", arguments: { projectKey: "SIMPL" } }),
+      await callTool({ name: "list_projects", arguments: { projectKey: "SIMPL" } }),
     );
     assert.deepEqual(projects.data.items, [{ id: "10000", key: "SIMPL", name: "Example project", type: "software" }]);
     const allProjects = structured<{ data: { items: Array<{ key: string }> } }>(
-      await callTool({ name: "jira_list_projects", arguments: { maxResults: 3 } }),
+      await callTool({ name: "list_projects", arguments: { maxResults: 3 } }),
     );
     assert.deepEqual(allProjects.data.items.map(project => project.key), ["ALPHA", "SIMPL", "ZETA"]);
 
     const project = structured<{ data: { collections: Record<string, { items: Array<{ id: string; name: string }> }> } }>(
-      await callTool({ name: "jira_get_project", arguments: { projectKey: "SIMPL" } }),
+      await callTool({ name: "get_project", arguments: { projectKey: "SIMPL" } }),
     );
     assert.deepEqual(Object.fromEntries(Object.entries(project.data.collections).map(([name, page]) => [name, page.items])), {
       issueTypes: [{ id: "10001", name: "Task" }, { id: "20002", name: "Bug" }],
@@ -162,16 +190,16 @@ async function callThroughStdio(modern: boolean, writesEnabled: boolean): Promis
     });
 
     const fields = structured<{ data: { items: Array<{ id: string; name: string; custom: boolean }> } }>(
-      await callTool({ name: "jira_list_fields", arguments: { customOnly: true } }),
+      await callTool({ name: "list_fields", arguments: { customOnly: true } }),
     );
     assert.deepEqual(fields.data.items, [{ id: "customfield_10001", name: "Example custom field", custom: true, schema: { type: "string" } }]);
     const allFields = structured<{ data: { items: Array<{ id: string }> } }>(
-      await callTool({ name: "jira_list_fields", arguments: {} }),
+      await callTool({ name: "list_fields", arguments: {} }),
     );
     assert.deepEqual(allFields.data.items.map(field => field.id), ["customfield_10001", "summary"]);
 
     const result = await callTool({
-      name: "jira_search_issues",
+      name: "search_issues",
       arguments: {
         jql: "project = SIMPL ORDER BY updated DESC",
         fields: ["summary"],
@@ -179,7 +207,7 @@ async function callThroughStdio(modern: boolean, writesEnabled: boolean): Promis
       },
     });
     assert.deepEqual(result.content[0], { type: "text", text: "Returned 1 issues." });
-    assert.equal(result.content.length, 2);
+    assert.equal(result.content.length, modern ? 1 : 2);
     const search = structured<{
       data: {
         items: Array<{ id: string; key: string; browseUrl: string; fields: Record<string, unknown> }>;
@@ -187,7 +215,6 @@ async function callThroughStdio(modern: boolean, writesEnabled: boolean): Promis
         hasMore: boolean;
         nextStartAt?: number;
       };
-      provenance: { jiraUrl: string };
     }>(result);
     assert.deepEqual(search.data.items, [{
       id: "10042",
@@ -199,20 +226,21 @@ async function callThroughStdio(modern: boolean, writesEnabled: boolean): Promis
     assert.equal(search.data.returnedCount, 1);
     assert.equal(search.data.hasMore, true);
     assert.equal(search.data.nextStartAt, 1);
-    assert.equal(search.provenance.jiraUrl, "https://jira.example.com/jira/");
+    assert.equal("provenance" in search, false);
+    assert.equal("omissions" in search, false);
 
     // Each selected field fits individually, and the original structured-only
     // page would fit, but the escaped mirror needs whole-item packing.
     const largeArgs = { jql: "project = LARGE", fields: Array.from({ length: 5 }, (_, i) => `customfield_${i + 1}`), maxResults: 3 };
     const packed = structured<{ data: { items: Array<{ key: string }>; returnedCount: number; nextStartAt: number; hasMore: boolean } }>(
-      await callTool({ name: "jira_search_issues", arguments: largeArgs }),
+      await callTool({ name: "search_issues", arguments: largeArgs }),
     );
     assert.equal(packed.data.returnedCount, 1);
     assert.equal(packed.data.items[0]?.key, "LARGE-1");
     assert.equal(packed.data.nextStartAt, 1);
     assert.equal(packed.data.hasMore, true);
     const continued = structured<typeof packed>(await callTool({
-      name: "jira_search_issues", arguments: { ...largeArgs, startAt: packed.data.nextStartAt },
+      name: "search_issues", arguments: { ...largeArgs, startAt: packed.data.nextStartAt },
     }));
     assert.equal(continued.data.items[0]?.key, "LARGE-2");
     assert.equal(continued.data.nextStartAt, 2);
@@ -224,7 +252,7 @@ async function callThroughStdio(modern: boolean, writesEnabled: boolean): Promis
       links: Array<{ direction: string; otherIssue: string }>;
       changelog: { completeness: string; returnedCount: number };
     } }>(await callTool({
-      name: "jira_get_issue",
+      name: "get_issue",
       arguments: { issueKey: "SIMPL-42", fields: ["summary"], includeChangelog: true },
     }));
     assert.equal(issue.data.key, "SIMPL-42");
@@ -246,29 +274,29 @@ async function callThroughStdio(modern: boolean, writesEnabled: boolean): Promis
     });
 
     const firstComments = structured<{ data: { items: Array<{ body?: string | null }>; nextStartAt?: number; hasMore: boolean } }>(
-      await callTool({ name: "jira_list_comments", arguments: { issueKey: "SIMPL-42", maxResults: 1 } }),
+      await callTool({ name: "list_issue_activity", arguments: { kind: "comments", issueKey: "SIMPL-42", maxResults: 1 } }),
     );
     assert.equal(firstComments.data.items[0]?.body, "First comment");
     assert.equal(firstComments.data.hasMore, true);
     assert.equal(firstComments.data.nextStartAt, 1);
     const nextComments = structured<{ data: { items: Array<{ body?: string | null }>; hasMore: boolean } }>(
-      await callTool({ name: "jira_list_comments", arguments: { issueKey: "SIMPL-42", startAt: firstComments.data.nextStartAt, maxResults: 1 } }),
+      await callTool({ name: "list_issue_activity", arguments: { kind: "comments", issueKey: "SIMPL-42", startAt: firstComments.data.nextStartAt, maxResults: 1 } }),
     );
     assert.equal(nextComments.data.items[0]?.body, "Second comment");
     assert.equal(nextComments.data.hasMore, false);
 
     const oversizedComments = structured<{ data: { items: Array<{ body?: string }>; returnedCount: number }; omissions: Array<{ recovery: { tool: string; commentId?: string; expectedUpdated?: string } }> }>(
-      await callTool({ name: "jira_list_comments", arguments: { issueKey: "SIMPL-42", maxResults: 100 } }),
+      await callTool({ name: "list_issue_activity", arguments: { kind: "comments", issueKey: "SIMPL-42", maxResults: 100 } }),
     );
     assert.equal(oversizedComments.data.items[0]?.body, undefined);
     assert.deepEqual(oversizedComments.omissions[0]?.recovery, {
-      tool: "jira_read_comment",
+      tool: "read_comment",
       issueKey: "SIMPL-42",
       commentId: "700",
       expectedUpdated: "2026-10-02T09:00:00.000+0000",
     });
     const commentWindow = structured<{ data: { text: string; returnedCount: number; updated: string; complete: boolean; nextOffset?: number } }>(
-      await callTool({ name: "jira_read_comment", arguments: { issueKey: "SIMPL-42", commentId: "700", length: 8000 } }),
+      await callTool({ name: "read_comment", arguments: { issueKey: "SIMPL-42", commentId: "700", length: 8000 } }),
     );
     assert.deepEqual({
       text: commentWindow.data.text,
@@ -278,7 +306,7 @@ async function callThroughStdio(modern: boolean, writesEnabled: boolean): Promis
     }, { text: "x".repeat(8000), returnedCount: 8000, complete: false, nextOffset: 8000 });
     const commentWindowEnd = structured<{ data: { text: string; returnedCount: number; complete: boolean } }>(
       await callTool({
-        name: "jira_read_comment",
+        name: "read_comment",
         arguments: { issueKey: "SIMPL-42", commentId: "700", offset: 8000, length: 8000, expectedUpdated: commentWindow.data.updated },
       }),
     );
@@ -288,7 +316,7 @@ async function callThroughStdio(modern: boolean, writesEnabled: boolean): Promis
     });
 
     const remoteLinks = structured<{ data: { items: Array<{ id: string; title: string }>; hasMore: boolean } }>(
-      await callTool({ name: "jira_list_remote_links", arguments: { issueKey: "SIMPL-42" } }),
+      await callTool({ name: "list_issue_activity", arguments: { kind: "remote_links", issueKey: "SIMPL-42" } }),
     );
     assert.deepEqual(remoteLinks.data.items.map(({ id, title }) => ({ id, title })), [
       { id: "11", title: "First link" }, { id: "22", title: "Second link" },
@@ -296,7 +324,7 @@ async function callThroughStdio(modern: boolean, writesEnabled: boolean): Promis
     assert.equal(remoteLinks.data.hasMore, false);
 
     const transitions = structured<{ data: { items: Array<{ id: string; targetStatus: { name: string } }> } }>(
-      await callTool({ name: "jira_list_transitions", arguments: { issueKey: "SIMPL-42" } }),
+      await callTool({ name: "list_transitions", arguments: { issueKey: "SIMPL-42" } }),
     );
     assert.deepEqual(transitions.data.items, [
       { id: "31", name: "Start progress", targetStatus: { id: "3", name: "In Progress" }, fields: [] },
@@ -304,7 +332,7 @@ async function callThroughStdio(modern: boolean, writesEnabled: boolean): Promis
     ]);
 
     const fieldWindow = structured<{ data: { text: string; encoding: string; complete: boolean } }>(
-      await callTool({ name: "jira_read_issue_field", arguments: { issueKey: "SIMPL-42", fieldId: "summary" } }),
+      await callTool({ name: "read_issue_field", arguments: { issueKey: "SIMPL-42", fieldId: "summary" } }),
     );
     assert.deepEqual(fieldWindow.data, {
       text: "Example issue summary",
@@ -317,28 +345,28 @@ async function callThroughStdio(modern: boolean, writesEnabled: boolean): Promis
     });
 
     const boards = structured<{ data: { items: Array<{ id: number; type: string }>; upstream: { source: string; isLast: boolean }; hasMore: boolean } }>(
-      await callTool({ name: "jira_list_boards", arguments: { maxResults: 1 } }),
+      await callTool({ name: "list_boards", arguments: { maxResults: 1 } }),
     );
     assert.deepEqual(boards.data.items, [{ id: 172, name: "Kanban", type: "kanban" }]);
     assert.deepEqual(boards.data.upstream, { source: "isLast", isLast: false, total: 2 });
     assert.equal(boards.data.hasMore, true);
 
     const board = structured<{ data: { id: number; type: string; configuration: Record<string, unknown> } }>(
-      await callTool({ name: "jira_get_board", arguments: { boardId: 183 } }),
+      await callTool({ name: "get_board", arguments: { boardId: 183 } }),
     );
     assert.deepEqual(board.data, {
       id: 183, name: "Scrum", type: "scrum", configuration: { columnConfig: { columns: [{ name: "To Do" }] } },
     });
 
     const boardIssues = structured<{ data: { items: Array<{ key: string; fields: Record<string, unknown> }>; upstream: { source: string; isLast: boolean } } }>(
-      await callTool({ name: "jira_list_board_issues", arguments: { boardId: 183, fields: ["summary"] } }),
+      await callTool({ name: "list_board_issues", arguments: { boardId: 183, fields: ["summary"] } }),
     );
     assert.equal(boardIssues.data.items[0]?.key, "SIMPL-42");
     assert.deepEqual(boardIssues.data.items[0]?.fields, { summary: "Example issue summary" });
     assert.deepEqual(boardIssues.data.upstream, { source: "isLast", isLast: true, total: 1 });
 
     const sprints = structured<{ data: { items: Array<{ id: number; state: string }>; upstream: { source: string; isLast: boolean }; nextStartAt: number } }>(
-      await callTool({ name: "jira_list_sprints", arguments: { boardId: 183, state: ["active", "future"], maxResults: 1 } }),
+      await callTool({ name: "list_sprints", arguments: { boardId: 183, state: ["active", "future"], maxResults: 1 } }),
     );
     assert.deepEqual(sprints.data.items, [{
       id: 701, name: "Current sprint", state: "active", startDate: "2026-09-01", endDate: "2026-09-14", goal: "Deliver the release",
@@ -347,7 +375,7 @@ async function callThroughStdio(modern: boolean, writesEnabled: boolean): Promis
     assert.equal(sprints.data.nextStartAt, 1);
 
     const issueTypes = structured<{ data: { kind: string; page: { items: Array<{ id: string; name: string }> } } }>(
-      await callTool({ name: "jira_get_create_metadata", arguments: { projectKey: "SIMPL", maxResults: 1 } }),
+      await callTool({ name: "get_create_metadata", arguments: { projectKey: "SIMPL", maxResults: 1 } }),
     );
     assert.deepEqual(issueTypes.data, {
       kind: "issueTypes", projectKey: "SIMPL", page: {
@@ -367,7 +395,7 @@ async function callThroughStdio(modern: boolean, writesEnabled: boolean): Promis
         }> };
       };
     }>(
-      await callTool({ name: "jira_get_create_metadata", arguments: { projectKey: "SIMPL", issueTypeId: "10001" } }),
+      await callTool({ name: "get_create_metadata", arguments: { projectKey: "SIMPL", issueTypeId: "10001" } }),
     );
     assert.equal(createFields.data.kind, "fields");
     assert.deepEqual(createFields.data.page.items.map(({ id, required, operations, allowedValues }) => ({ id, required, operations, allowedValues })), [
@@ -377,20 +405,20 @@ async function callThroughStdio(modern: boolean, writesEnabled: boolean): Promis
     ]);
 
     const editFields = structured<{ data: { page: { items: Array<{ id: string; required: boolean }> } } }>(
-      await callTool({ name: "jira_get_edit_metadata", arguments: { issueKey: "SIMPL-42" } }),
+      await callTool({ name: "get_edit_metadata", arguments: { issueKey: "SIMPL-42" } }),
     );
     assert.deepEqual(editFields.data.page.items.map(({ id, required }) => ({ id, required })), [
       { id: "customfield_10001", required: false }, { id: "summary", required: true },
     ]);
 
     const assignees = structured<{ data: { items: Array<{ name: string; displayName: string; active: boolean }> } }>(
-      await callTool({ name: "jira_find_assignable_users", arguments: { projectKey: "SIMPL", issueKey: "SIMPL-42", query: "test" } }),
+      await callTool({ name: "find_assignable_users", arguments: { projectKey: "SIMPL", issueKey: "SIMPL-42", query: "test" } }),
     );
     assert.deepEqual(assignees.data.items, [{ name: "test.user", displayName: "Test User", active: true }]);
     assert.equal(JSON.stringify(assignees).includes("private@example.com"), false);
 
     const worklogs = structured<{ data: { items: Array<{ id: string; timeSpentSeconds: number; comment: string | null }> } }>(
-      await callTool({ name: "jira_list_worklogs", arguments: { issueKey: "SIMPL-42" } }),
+      await callTool({ name: "list_issue_activity", arguments: { kind: "worklogs", issueKey: "SIMPL-42" } }),
     );
     assert.deepEqual(worklogs.data.items, [{
       id: "501", author: { displayName: "Test User", name: "test.user" }, started: "2026-10-02T09:00:00.000+0000",
@@ -398,7 +426,7 @@ async function callThroughStdio(modern: boolean, writesEnabled: boolean): Promis
     }]);
 
     const filters = structured<{ data: { items: Array<{ id: string; name: string; browseUrl: string }> } }>(
-      await callTool({ name: "jira_list_favourite_filters", arguments: {} }),
+      await callTool({ name: "list_favourite_filters", arguments: {} }),
     );
     assert.deepEqual(filters.data.items, [
       { id: "10", name: "My Issues", jql: "assignee = currentUser()", browseUrl: "https://jira.example.com/jira/secure/IssueNavigator.jspa?requestId=10" },
@@ -406,7 +434,7 @@ async function callThroughStdio(modern: boolean, writesEnabled: boolean): Promis
     ]);
 
     const dashboards = structured<{ data: { items: Array<{ id: string; name: string; browseUrl: string }>; upstream: { source: string; total: number } } }>(
-      await callTool({ name: "jira_list_dashboards", arguments: { maxResults: 1 } }),
+      await callTool({ name: "list_dashboards", arguments: { maxResults: 1 } }),
     );
     assert.deepEqual(dashboards.data.items, [{
       id: "10020", name: "Team Dashboard", browseUrl: "https://jira.example.com/jira/secure/Dashboard.jspa?selectPageId=10020",
@@ -414,7 +442,7 @@ async function callThroughStdio(modern: boolean, writesEnabled: boolean): Promis
     assert.deepEqual(dashboards.data.upstream, { source: "total", total: 2 });
 
     const attachments = structured<{ data: { items: Array<{ id: string; filename: string; mimeType: string; sizeBytes: number }> } }>(
-      await callTool({ name: "jira_list_attachments", arguments: { issueKey: "SIMPL-42" } }),
+      await callTool({ name: "list_issue_activity", arguments: { kind: "attachments", issueKey: "SIMPL-42" } }),
     );
     assert.deepEqual(attachments.data.items.map(({ id, filename }) => ({ id, filename })), [
       { id: "90001", filename: "diagram.png" }, { id: "90002", filename: "notes.txt" },
@@ -423,6 +451,7 @@ async function callThroughStdio(modern: boolean, writesEnabled: boolean): Promis
       "Every registered read tool must have a successful compatibility fixture");
   } finally {
     await client.close();
+    counter.close();
   }
 }
 
@@ -458,12 +487,12 @@ test("explicit write opt-in advertises five non-idempotent tools over stdio", as
       assert.equal(tool?.annotations?.readOnlyHint, false);
       assert.equal(tool?.annotations?.idempotentHint, false);
       assert.equal(tool?.annotations?.destructiveHint,
-        name === "jira_update_issue" || name === "jira_assign_issue" || name === "jira_transition_issue");
+        name === "update_issue" || name === "assign_issue" || name === "transition_issue");
     }
 
     const access = structured<{
       capabilities: { writesEnabled: boolean; writeTools: string[]; api: string };
-    }>(await client.callTool({ name: "jira_get_access", arguments: {} }));
+    }>(await client.callTool({ name: "get_access", arguments: {} }));
     assert.deepEqual(access.capabilities, {
       writesEnabled: true,
       writeTools: expectedWriteToolNames,
@@ -477,6 +506,7 @@ test("explicit write opt-in advertises five non-idempotent tools over stdio", as
 test("all registered write tools return compatible mutation receipts over both stdio protocol eras", async () => {
   const root = process.cwd();
   for (const modern of [true, false]) {
+    const counter = makeCounter();
     const transport = new StdioClientTransport({
       command: process.execPath,
       args: ["--import", resolve(root, "test/fixtures/mock-jira-write-fetch.mjs"), resolve(root, "dist/index.js")],
@@ -486,6 +516,7 @@ test("all registered write tools return compatible mutation receipts over both s
         JIRA_URL: "https://jira.example.com/jira",
         JIRA_KEY: "test-token",
         JIRA_ENABLE_WRITES: "true",
+        MOCK_JIRA_COUNTER: counter.file,
       },
       stderr: "pipe",
     });
@@ -497,11 +528,11 @@ test("all registered write tools return compatible mutation receipts over both s
       assert.equal(client.getProtocolEra(), modern ? "modern" : "legacy");
       const listing = await client.listTools();
       const exercised = new Set<string>();
-      const callTool = checkedCalls(client, exercised);
+      const callTool = checkedCalls(client, exercised, counter.count);
       assert.deepEqual(listing.tools.map(tool => tool.name), [...expectedToolNames, ...expectedWriteToolNames]);
 
       const rawComment = await callTool({
-        name: "jira_add_comment",
+        name: "add_comment",
         arguments: { issueKey: "SIMPL-42", body: "A native Jira comment." },
       });
       assert.equal(rawComment.isError, undefined, JSON.stringify(rawComment));
@@ -516,7 +547,7 @@ test("all registered write tools return compatible mutation receipts over both s
       const transition = structured<{
         data: { operation: string; outcome: string; transitionId: string; after: { status: { id: string } } };
       }>(await callTool({
-        name: "jira_transition_issue",
+        name: "transition_issue",
         arguments: {
           issueKey: "SIMPL-42",
           expectedUpdated: "2026-10-02T09:14:00.000+0000",
@@ -529,20 +560,20 @@ test("all registered write tools return compatible mutation receipts over both s
       assert.equal(transition.data.after.status.id, "5");
 
       const created = structured<{ data: { outcome: string; issueKey: string } }>(await callTool({
-        name: "jira_create_issue",
+        name: "create_issue",
         arguments: { projectKey: "SIMPL", issueTypeId: "10001", fields: { summary: "Synthetic new issue" } },
       }));
       assert.deepEqual([created.data.outcome, created.data.issueKey], ["confirmed", "SIMPL-43"]);
 
       const update = structured<{ data: { outcome: string; after: { updated: string; fields: Record<string, unknown> } } }>(await callTool({
-        name: "jira_update_issue",
+        name: "update_issue",
         arguments: { issueKey: "SIMPL-42", expectedUpdated: "2026-10-02T09:15:00.000+0000", fields: { summary: "Updated fixture" } },
       }));
       assert.equal(update.data.outcome, "confirmed");
       assert.equal(update.data.after.fields.summary, "Updated fixture");
 
       const assigned = structured<{ data: { outcome: string; after: { fields: Record<string, unknown> } } }>(await callTool({
-        name: "jira_assign_issue",
+        name: "assign_issue",
         arguments: { issueKey: "SIMPL-42", expectedUpdated: update.data.after.updated, assignee: { name: "test.user" } },
       }));
       assert.equal(assigned.data.outcome, "confirmed");
@@ -552,6 +583,7 @@ test("all registered write tools return compatible mutation receipts over both s
         "Every registered write tool must have a successful compatibility fixture");
     } finally {
       await client.close();
+      counter.close();
     }
   }
 });
@@ -572,7 +604,7 @@ test("server write configuration must match the Jira client and Kanban sprint re
   const client = new Client({ name: "jira-mcp-kanban-test", version: "1.0.0" });
   try {
     await client.connect(transport);
-    const result = await client.callTool({ name: "jira_list_sprints", arguments: { boardId: 172 } });
+    const result = await client.callTool({ name: "list_sprints", arguments: { boardId: 172 } });
     assert.equal(result.isError, true);
     assert.match(result.content[0]?.type === "text" ? result.content[0].text : "", /unsupported_value/);
   } finally {
@@ -597,11 +629,11 @@ test("rejected, uncertain, and oversized writes retain distinct outcomes and saf
     env: { ...getDefaultEnvironment(), JIRA_URL: "https://jira.example.com/jira", JIRA_KEY: "test-token", JIRA_ENABLE_WRITES: "true" },
     stderr: "pipe",
   });
-  const client = new Client({ name: "jira-mcp-outcome-test", version: "1.0.0" }, { versionNegotiation: { mode: { pin: "2026-07-28" } } });
+  const client = new Client({ name: "jira-mcp-outcome-test", version: "1.0.0" });
   try {
     await client.connect(transport);
     const original = { issueKey: "SIMPL-42", expectedUpdated: "2026-10-02T09:14:00.000+0000" };
-    const rejected = failure(await client.callTool({ name: "jira_update_issue", arguments: { ...original, fields: { summary: "reject" } } }));
+    const rejected = failure(await client.callTool({ name: "update_issue", arguments: { ...original, fields: { summary: "reject" } } }));
     assert.equal(rejected.kind, "field_validation");
     assert.equal(rejected.source, "server");
     assert.match(JSON.stringify(rejected.fieldErrors), /use a different summary/);
@@ -609,7 +641,7 @@ test("rejected, uncertain, and oversized writes retain distinct outcomes and saf
     assert.equal(rejected.outcome, undefined);
 
     const uncertain = structured<{ data: { outcome: string; message: string; reconciliation: object; after: { updated: string } } }>(await client.callTool({
-      name: "jira_update_issue", arguments: { ...original, fields: { summary: "uncertain" } },
+      name: "update_issue", arguments: { ...original, fields: { summary: "uncertain" } },
     }));
     assert.equal(uncertain.data.outcome, "unknown");
     assert.match(uncertain.data.message, /Reconcile.*before retrying/);
@@ -620,24 +652,24 @@ test("rejected, uncertain, and oversized writes retain distinct outcomes and saf
     const current = { ...original, expectedUpdated: uncertain.data.after.updated };
     for (const [id, outcome] of [["new", "confirmed"], ["uncertain", "unknown"]] as const) {
       const fields = Object.fromEntries(Array.from({ length: 50 }, (_, index) => [`customfield_${10000 + index}`, { id }]));
-      const tooLarge = failure(await client.callTool({ name: "jira_update_issue", arguments: { ...current, fields } }));
+      const tooLarge = failure(await client.callTool({ name: "update_issue", arguments: { ...current, fields } }));
       assert.equal(tooLarge.kind, "response_too_large");
       assert.equal(tooLarge.operation, "update_issue");
       assert.equal(tooLarge.outcome, outcome);
       assert.equal(tooLarge.issueKey, "SIMPL-42");
       assert.equal(tooLarge.issueId, "10042");
       assert.match(String(tooLarge.message), outcome === "confirmed" ? /confirmed.*Do not repeat/ : /unknown.*Do not retry without reconciling/);
-      assert.match(String(tooLarge.message), /jira_get_issue/);
+      assert.match(String(tooLarge.message), /Verify the issue and requested fields/);
       assert.doesNotMatch(String(tooLarge.message), /smaller page|fewer fields/);
       const readback = structured<{ data: { fields: { customfield_10000: { id: string } } } }>(await client.callTool({
-        name: "jira_get_issue", arguments: { issueKey: "SIMPL-42", fields: ["customfield_10000"] },
+        name: "get_issue", arguments: { issueKey: "SIMPL-42", fields: ["customfield_10000"] },
       }));
       assert.equal(readback.data.fields.customfield_10000.id, id);
     }
 
     // The earlier domain-level receipt guard must also retain the confirmed
     // result and bounded identity, without echoing the giant upstream id.
-    const domainLimit = failure(await client.callTool({ name: "jira_create_issue", arguments: {
+    const domainLimit = failure(await client.callTool({ name: "create_issue", arguments: {
       projectKey: "SIMPL", issueTypeId: "10001", fields: { summary: "Synthetic huge receipt" },
     } }));
     assert.equal(domainLimit.kind, "response_too_large");
@@ -645,40 +677,112 @@ test("rejected, uncertain, and oversized writes retain distinct outcomes and saf
     assert.equal(domainLimit.outcome, "confirmed");
     assert.equal(domainLimit.issueKey, "SIMPL-43");
     assert.equal(domainLimit.issueId, undefined);
-    assert.match(String(domainLimit.message), /confirmed.*Do not repeat.*jira_get_issue/);
+    assert.match(String(domainLimit.message), /confirmed.*Do not repeat.*Verify the issue/);
   } finally {
     await client.close();
   }
 });
 
-test("final wire cap includes the escaped mirror, summary, and SDK metadata", async () => {
-  const transport = new StdioClientTransport({
-    command: process.execPath,
-    args: ["--import", resolve("test/fixtures/mock-jira-fetch.mjs"), resolve("dist/index.js")],
-    env: { ...getDefaultEnvironment(), JIRA_URL: "https://jira.example.com/jira", JIRA_KEY: "test-token" },
-    stderr: "pipe",
-  });
-  const client = new Client({ name: "jira-mcp-size-test", version: "1.0.0" }, { versionNegotiation: { mode: { pin: "2026-07-28" } } });
-  try {
-    await client.connect(transport);
-    let wireBytes = 0;
-    const receive = transport.onmessage;
-    transport.onmessage = message => {
-      if ("result" in message) wireBytes = Buffer.byteLength(JSON.stringify(message.result), "utf8");
-      receive?.(message);
-    };
-    const callBoard = (boardId: number) => client.callTool({ name: "jira_get_board", arguments: { boardId } });
-    structured(await callBoard(10_000));
-    const baselineBytes = wireBytes;
-    // Each additional quote contributes 2 bytes in the summary, 2 bytes in
-    // structuredContent, and 4 bytes in the JSON string literal mirror.
-    const lastFitting = 10_000 + Math.floor((256 * 1024 - baselineBytes) / 8);
-    structured(await callBoard(lastFitting));
-    assert.ok(wireBytes <= 256 * 1024 && wireBytes > 256 * 1024 - 8, `wireBytes=${wireBytes}`);
-    const tooLarge = failure(await callBoard(lastFitting + 1));
-    assert.equal(tooLarge.kind, "response_too_large");
-    assert.ok(wireBytes <= 256 * 1024);
-  } finally {
-    await client.close();
+test("wire cap bounds modern results and includes the legacy JSON mirror", async () => {
+  for (const modern of [true, false]) {
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: ["--import", resolve("test/fixtures/mock-jira-fetch.mjs"), resolve("dist/index.js")],
+      env: { ...getDefaultEnvironment(), JIRA_URL: "https://jira.example.com/jira", JIRA_KEY: "test-token" },
+      stderr: "pipe",
+    });
+    const client = new Client({ name: "jira-mcp-size-test", version: "1.0.0" },
+      modern ? { versionNegotiation: { mode: { pin: "2026-07-28" } } } : {});
+    try {
+      await client.connect(transport);
+      let wireBytes = 0;
+      const receive = transport.onmessage;
+      transport.onmessage = message => {
+        if ("result" in message) wireBytes = Buffer.byteLength(JSON.stringify(message.result), "utf8");
+        receive?.(message);
+      };
+      const callBoard = (boardId: number) => client.callTool({ name: "get_board", arguments: { boardId } });
+      structured(await callBoard(8_000));
+      assert.ok(wireBytes <= 64 * 1024);
+      const tooLarge = failure(await callBoard(modern ? 18_000 : 8_300));
+      assert.equal(tooLarge.kind, "response_too_large");
+      assert.match(String(tooLarge.message), modern ? /configuration exceeds/ : /encoded MCP result exceeds/);
+      assert.ok(wireBytes <= 64 * 1024);
+    } finally {
+      await client.close();
+    }
+  }
+});
+
+test("launch filters intersect feature gates and token allowlists for discovery and dispatch", async () => {
+  const cases: { query: string; env: Record<string, string>; visible: string[] }[] = [
+    { query: "?read_only=true", env: {}, visible: expectedToolNames },
+    { query: "?toolsets=issues,agile", env: {}, visible: [
+      "search_issues", "get_issue", "read_issue_field", "list_boards", "get_board", "list_board_issues", "list_sprints",
+    ] },
+    { query: "?toolsets=issues,catalogs,writes&read_only=false",
+      env: { JIRA_TOOLSETS: "catalogs,writes", JIRA_ALLOWED_TOOLS: "get_access,add_comment,list_boards" },
+      visible: ["get_access", "add_comment"] },
+    { query: "?toolsets=catalogs,writes&read_only=true",
+      env: { JIRA_ALLOWED_TOOLS: "get_access,add_comment" }, visible: ["get_access"] },
+    { query: "?toolsets=writes", env: { JIRA_ENABLE_WRITES: "false" }, visible: [] },
+    { query: "?toolsets=writes", env: { JIRA_ALLOWED_TOOLS: "add_comment" }, visible: ["add_comment"] },
+    { query: "?toolsets=activity", env: { JIRA_ALLOWED_TOOLS: "list_issue_activity" }, visible: ["list_issue_activity"] },
+  ];
+  for (const { query, env, visible } of cases) {
+    const writeOnly = visible.length === 1 && visible[0] === "add_comment";
+    const fixture = writeOnly ? "mock-jira-write-fetch.mjs" : "mock-jira-fetch.mjs";
+    const counter = makeCounter();
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: ["--import", resolve("test/fixtures", fixture), resolve("dist/index.js"), query],
+      env: {
+        ...getDefaultEnvironment(), JIRA_URL: "https://jira.example.com/jira", JIRA_KEY: "test-token",
+        JIRA_ENABLE_WRITES: "true", MOCK_JIRA_COUNTER: counter.file, ...env,
+      },
+      stderr: "pipe",
+    });
+    const client = new Client({ name: "jira-mcp-scope-test", version: "1.0.0" },
+      { versionNegotiation: { mode: { pin: "2026-07-28" } } });
+    try {
+      await client.connect(transport);
+      const listing = await client.listTools();
+      assert.deepEqual(listing.tools.map(tool => tool.name), visible, query);
+      const hidden = [...expectedToolNames, ...expectedWriteToolNames].filter(name => !visible.includes(name));
+      const instructions = client.getInstructions();
+      assert.ok(instructions);
+      for (const name of hidden) {
+        assert.doesNotMatch(instructions, new RegExp(`\\b${name}\\b`));
+        await assert.rejects(client.callTool({ name, arguments: {} }), /not found|Method not found/iu);
+      }
+      assert.equal(counter.count(), 0, "Discovery and hidden calls must avoid backend I/O");
+      if (visible.includes("get_access")) {
+        const access = structured<{ capabilities: { writeTools: string[]; writesEnabled: boolean } }>(
+          await client.callTool({ name: "get_access", arguments: {} }),
+        );
+        assert.deepEqual(access.capabilities.writeTools, visible.filter(name => expectedWriteToolNames.includes(name)));
+        assert.equal(access.capabilities.writesEnabled, visible.includes("add_comment"));
+      } else if (visible.includes("get_issue")) {
+        structured(await client.callTool({ name: "get_issue", arguments: { issueKey: "SIMPL-42" } }));
+      }
+      if (visible.includes("list_issue_activity") && !visible.includes("read_comment")) {
+        const comments = structured<{ omissions: Array<{ recovery: { action: string } }> }>(
+          await client.callTool({ name: "list_issue_activity", arguments: { issueKey: "SIMPL-42", kind: "comments", maxResults: 100 } }),
+        );
+        assert.equal(comments.omissions[0]?.recovery.action, "unavailable");
+        assert.doesNotMatch(JSON.stringify(comments), /read_comment/);
+      }
+      if (visible.includes("add_comment")) {
+        // This fixture rejects writes. Its counter proves dispatch reached Jira through the allowlist.
+        const before = counter.count();
+        const result = await client.callTool({ name: "add_comment", arguments: { issueKey: "SIMPL-42", body: "Scoped call" } });
+        if (writeOnly) structured(result);
+        else assert.equal(result.isError, true);
+        assert.ok(counter.count() > before);
+      }
+    } finally {
+      await client.close();
+      counter.close();
+    }
   }
 });

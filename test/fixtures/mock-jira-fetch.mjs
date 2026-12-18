@@ -1,8 +1,11 @@
+import { appendFileSync } from "node:fs";
+
 const serverOrigin = "https://jira.example.com";
 const apiRoot = "/jira/rest/api/2/";
 const agileRoot = "/jira/rest/agile/1.0/";
 
 globalThis.fetch = async (input, init = {}) => {
+  if (process.env.MOCK_JIRA_COUNTER) appendFileSync(process.env.MOCK_JIRA_COUNTER, "1");
   const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
   const url = new URL(rawUrl);
   const headers = new Headers(init.headers);
@@ -28,7 +31,7 @@ globalThis.fetch = async (input, init = {}) => {
     body = { id: 172, name: "Kanban", type: "kanban", columnConfig: { columns: [{ name: "To Do" }] } };
   } else if (url.pathname === `${agileRoot}board/183/configuration`) {
     body = { id: 183, name: "Scrum", type: "scrum", columnConfig: { columns: [{ name: "To Do" }] } };
-  } else if (/^\/jira\/rest\/agile\/1\.0\/board\/[1-9][0-9]{4}\/configuration$/.test(url.pathname)) {
+  } else if (/^\/jira\/rest\/agile\/1\.0\/board\/[1-9][0-9]{3,4}\/configuration$/.test(url.pathname)) {
     // Use the board ID to select the length of an escaped, UTF-8 test name.
     const id = Number(url.pathname.split("/").at(-2));
     body = { id, name: '"'.repeat(id) + "😀", type: "scrum", columnConfig: {} };
@@ -137,7 +140,7 @@ globalThis.fetch = async (input, init = {}) => {
         id: String(10050 + index), key: `LARGE-${index + 1}`,
         fields: {
           updated: "2026-10-02T09:14:00.000+0000",
-          ...Object.fromEntries(Array.from({ length: 5 }, (_, field) => [`customfield_${field + 1}`, '\"\n😀\\'.repeat(1000)])),
+          ...Object.fromEntries(Array.from({ length: 5 }, (_, field) => [`customfield_${field + 1}`, '\"\n😀\\'.repeat(300)])),
         },
       }));
       body = { startAt, maxResults, total: issues.length, issues: issues.slice(startAt, startAt + maxResults) };
