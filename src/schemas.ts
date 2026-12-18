@@ -1,491 +1,598 @@
-import * as z from "zod/v4";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 
-export const issueKeySchema = z.string().max(255).regex(/^[A-Z][A-Z0-9_]*-[1-9][0-9]*$/).brand<"IssueKey">();
-export const projectKeySchema = z.string().max(255).regex(/^[A-Z][A-Z0-9_]*$/).brand<"ProjectKey">();
-export const fieldIdSchema = z.string().max(100).regex(/^[A-Za-z][A-Za-z0-9_]*$/).brand<"FieldId">();
-export const issueIdSchema = z.string().regex(/^[1-9][0-9]*$/).brand<"IssueId">();
-export const projectIdSchema = z.string().regex(/^[1-9][0-9]*$/).brand<"ProjectId">();
-export const commentIdSchema = z.string().regex(/^[1-9][0-9]*$/).brand<"CommentId">();
-export const transitionIdSchema = z.string().regex(/^[1-9][0-9]*$/).brand<"TransitionId">();
-export const issueTypeIdSchema = z.string().regex(/^[1-9][0-9]*$/).brand<"IssueTypeId">();
-export const boardIdSchema = z.number().int().positive().brand<"BoardId">();
-export const attachmentIdSchema = z.string().regex(/^[1-9][0-9]*$/).brand<"AttachmentId">();
-export const updatedSchema = z.string().min(1).max(64).brand<"Updated">();
-export const userNameSchema = z.string().min(1).max(255).brand<"UserName">();
+const url = Schema.String.check(Schema.makeFilter((value) => URL.canParse(value) || "Invalid URL"));
+const nonnegativeInt = Schema.Int.check(
+  Schema.isGreaterThanOrEqualTo(0),
+  Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER),
+);
+const positiveInt = Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER));
+
+function defaulted<S extends Schema.Top>(schema: S, value: S["Encoded"]) {
+  return Schema.annotateEncoded<Schema.withDecodingDefaultKey<S>>({ default: value })(
+    Schema.withDecodingDefaultKey(Effect.succeed(value))(schema),
+  );
+}
+
+const array = <S extends Schema.Top>(item: S) => Schema.mutable(Schema.Array(item));
+
+export const toolInputParseOptions = { onExcessProperty: "error" } as const;
+
+export const issueKeySchema = Schema.String.check(Schema.isMaxLength(255))
+  .check(Schema.isPattern(/^[A-Z][A-Z0-9_]*-[1-9][0-9]*$/u))
+  .pipe(Schema.brand("IssueKey"));
+export const projectKeySchema = Schema.String.check(Schema.isMaxLength(255))
+  .check(Schema.isPattern(/^[A-Z][A-Z0-9_]*$/u))
+  .pipe(Schema.brand("ProjectKey"));
+const fieldIdPattern = /^[A-Za-z][A-Za-z0-9_]*$/u;
+export const fieldIdSchema = Schema.String.check(Schema.isMaxLength(100), Schema.isPattern(fieldIdPattern)).pipe(
+  Schema.brand("FieldId"),
+);
+export const issueIdSchema = Schema.String.check(Schema.isPattern(/^[1-9][0-9]*$/u)).pipe(Schema.brand("IssueId"));
+export const projectIdSchema = Schema.String.check(Schema.isPattern(/^[1-9][0-9]*$/u)).pipe(Schema.brand("ProjectId"));
+export const commentIdSchema = Schema.String.check(Schema.isPattern(/^[1-9][0-9]*$/u)).pipe(Schema.brand("CommentId"));
+export const transitionIdSchema = Schema.String.check(Schema.isPattern(/^[1-9][0-9]*$/u)).pipe(
+  Schema.brand("TransitionId"),
+);
+export const issueTypeIdSchema = Schema.String.check(Schema.isPattern(/^[1-9][0-9]*$/u)).pipe(
+  Schema.brand("IssueTypeId"),
+);
+export const boardIdSchema = positiveInt.pipe(Schema.brand("BoardId"));
+export const attachmentIdSchema = Schema.String.check(Schema.isPattern(/^[1-9][0-9]*$/u)).pipe(
+  Schema.brand("AttachmentId"),
+);
+export const updatedSchema = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)).pipe(
+  Schema.brand("Updated"),
+);
+export const userNameSchema = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255)).pipe(
+  Schema.brand("UserName"),
+);
 
 const page = {
-  startAt: z.number().int().nonnegative().default(0),
-  maxResults: z.number().int().min(1).max(100).default(20),
+  startAt: defaulted(nonnegativeInt, 0),
+  maxResults: defaulted(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(100)), 20),
 };
-const fields = z.array(fieldIdSchema).min(1).max(50).optional();
+const fields = Schema.optionalKey(array(fieldIdSchema).check(Schema.isMinLength(1), Schema.isMaxLength(50)));
 const defaultCollections = ["issueTypes", "components", "versions"] as const;
-export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
-const jsonSchema: z.ZodType<Json> = z.lazy(() => z.union([
-  z.null(), z.boolean(), z.number(), z.string(),
-  z.array(jsonSchema), z.record(z.string(), jsonSchema),
-]));
-export const mutationFieldsSchema = z.record(fieldIdSchema, jsonSchema).superRefine((value, context) => {
-  const entries = Object.entries(value);
-  if (entries.length > 50) {
-    context.addIssue({ code: "custom", message: "At most 50 fields may be written" });
-    return;
-  }
-  let encoded: string;
-  try {
-    encoded = JSON.stringify(value);
-  } catch {
-    context.addIssue({ code: "custom", message: "Fields must be JSON values" });
-    return;
-  }
-  if (Buffer.byteLength(encoded, "utf8") > 48 * 1024) {
-    context.addIssue({ code: "custom", message: "The fields object must not exceed 48 KiB" });
-  }
-  let nodes = 0;
-  const visit = (item: Json, depth: number): void => {
-    nodes += 1;
-    if (depth > 8 || nodes > 3000) return;
-    if (Array.isArray(item)) item.forEach(child => visit(child, depth + 1));
-    else if (typeof item === "object" && item !== null) Object.values(item).forEach(child => visit(child, depth + 1));
-  };
-  Object.values(value).forEach(item => visit(item, 1));
-  if (nodes > 3000) context.addIssue({ code: "custom", message: "The fields object contains too many values" });
-  else {
-    const tooDeep = (item: Json, depth: number): boolean => {
-      if (depth > 8) return true;
-      if (Array.isArray(item)) return item.some(child => tooDeep(child, depth + 1));
-      if (typeof item === "object" && item !== null) return Object.values(item).some(child => tooDeep(child, depth + 1));
-      return false;
-    };
-    if (Object.values(value).some(item => tooDeep(item, 1))) {
-      context.addIssue({ code: "custom", message: "The fields object must not be nested more than 8 levels" });
+export type Json = Schema.Json;
+function jsonRecord<K extends Schema.Record.Key & Schema.Codec<string>>(key: K, value: Schema.Codec<Json>) {
+  const record = Schema.Record(key, value);
+  return record.pipe(
+    Schema.middlewareDecoding<typeof record, never>((decoded) =>
+      Effect.map(
+        decoded,
+        Option.map((object) => {
+          // Preserve the wire decoder's treatment of this key in JSON records.
+          if (!Object.hasOwn(object, "__proto__")) return object;
+          const copy = { ...object };
+          Reflect.deleteProperty(copy, "__proto__");
+          return copy;
+        }),
+      ),
+    ),
+  );
+}
+
+const jsonSchema: Schema.Codec<Json> = Schema.suspend(() =>
+  Schema.Union([
+    Schema.Null,
+    Schema.Boolean,
+    Schema.Finite,
+    Schema.String,
+    Schema.Array(jsonSchema),
+    jsonRecord(Schema.String, jsonSchema),
+  ]),
+).annotate({ identifier: "__schema0" });
+
+const mutationFieldId = Schema.String.check(
+  Schema.isMaxLength(100),
+  Schema.makeFilter((key) => key === "__proto__" || fieldIdPattern.test(key), {
+    toJsonSchema: () => ({ pattern: fieldIdPattern.source }),
+  }),
+).pipe(Schema.brand("FieldId"));
+
+export const mutationFieldsSchema = jsonRecord(mutationFieldId, jsonSchema).check(
+  Schema.makeFilter((value) => {
+    const fields = Object.values(value);
+    if (fields.length > 50) return "At most 50 fields may be written";
+    const issues: string[] = [];
+    if (Buffer.byteLength(JSON.stringify(value), "utf8") > 48 * 1024) {
+      issues.push("The fields object must not exceed 48 KiB");
     }
-  }
-});
-const createMutationFields = mutationFieldsSchema.superRefine((value, context) => {
-  for (const reserved of ["project", "issuetype", "status", "comment"]) {
-    if (Object.hasOwn(value, reserved)) context.addIssue({ code: "custom", path: [reserved], message: `${reserved} is not writable through this tool` });
-  }
-  if (Object.hasOwn(value, "assignee")) {
-    const assignee = (value as Record<string, Json>).assignee;
-    const valid = assignee === null
-      || (typeof assignee === "object" && assignee !== null && !Array.isArray(assignee)
-        && Object.keys(assignee).length === 1
-        && typeof assignee.name === "string"
-        && userNameSchema.safeParse(assignee.name).success);
-    if (!valid) {
-      context.addIssue({
-        code: "custom",
+    let nodes = 0;
+    let tooDeep = false;
+    const visit = (item: Json, depth: number): void => {
+      nodes += 1;
+      if (nodes > 3000) return;
+      if (depth > 8) {
+        tooDeep = true;
+        return;
+      }
+      if (item !== null && typeof item === "object") {
+        for (const child of Object.values(item)) visit(child, depth + 1);
+      }
+    };
+    for (const field of fields) visit(field, 1);
+    if (nodes > 3000) issues.push("The fields object contains too many values");
+    else if (tooDeep) issues.push("The fields object must not be nested more than 8 levels");
+    return issues;
+  }),
+);
+
+function reservedFieldIssues(value: object, reserved: readonly string[]): Schema.FilterIssue[] {
+  return reserved
+    .filter((key) => Object.hasOwn(value, key))
+    .map((key) => ({
+      path: [key],
+      issue: `${key} is not writable through this tool`,
+    }));
+}
+
+const assigneeSchema = Schema.NullOr(Schema.Struct({ name: userNameSchema }));
+const parseAssignee = Schema.decodeUnknownOption(assigneeSchema, toolInputParseOptions);
+
+const createMutationFields = mutationFieldsSchema.check(
+  Schema.makeFilter((value) => {
+    const issues = reservedFieldIssues(value, ["project", "issuetype", "status", "comment"]);
+    if (Object.hasOwn(value, "assignee") && Option.isNone(parseAssignee((value as Record<string, Json>).assignee))) {
+      issues.push({
         path: ["assignee"],
-        message: "Assignee must be null or an object containing only the native Jira username in name",
+        issue: "Assignee must be null or an object containing only the native Jira username in name",
       });
     }
-  }
-});
-const updateMutationFields = mutationFieldsSchema.superRefine((value, context) => {
-  if (Object.keys(value).length === 0) context.addIssue({ code: "custom", message: "At least one field is required" });
-  for (const reserved of ["project", "issuetype", "status", "assignee", "comment"]) {
-    if (Object.hasOwn(value, reserved)) context.addIssue({ code: "custom", path: [reserved], message: `${reserved} is not writable through this tool` });
-  }
-});
-const mentionNameSchema = userNameSchema.refine(
-  value => !/[\[\]\r\n\x00-\x1f\x7f]/u.test(value) && !value.includes("\\"),
-  "Mention usernames cannot contain wiki syntax delimiters or control characters",
+    return issues;
+  }),
 );
-const commentInputSchema = z.strictObject({
-  body: z.string().min(1).max(8192),
-  mentions: z.array(z.strictObject({ name: mentionNameSchema })).max(20).optional(),
+
+const updateMutationFields = mutationFieldsSchema.check(
+  Schema.makeFilter((value) => {
+    if (Object.keys(value).length === 0) return "At least one field is required";
+    return reservedFieldIssues(value, ["project", "issuetype", "status", "assignee", "comment"]);
+  }),
+);
+
+const mentionNameSchema = userNameSchema.check(
+  Schema.makeFilter(
+    (value) =>
+      // oxlint-disable-next-line eslint/no-control-regex -- Reject literal control characters in wiki mentions.
+      (!/[[\]\r\n\x00-\x1f\x7f]/u.test(value) && !value.includes("\\")) ||
+      "Mention usernames cannot contain wiki syntax delimiters or control characters",
+  ),
+);
+const commentInputSchema = Schema.Struct({
+  body: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(8192)),
+  mentions: Schema.optionalKey(array(Schema.Struct({ name: mentionNameSchema })).check(Schema.isMaxLength(20))),
 });
-const transitionFields = mutationFieldsSchema.superRefine((value, context) => {
-  for (const reserved of ["project", "issuetype", "status", "comment"]) {
-    if (Object.hasOwn(value, reserved)) {
-      context.addIssue({ code: "custom", path: [reserved], message: `${reserved} is not writable through this tool` });
+const transitionFields = mutationFieldsSchema.check(
+  Schema.makeFilter((value) => {
+    const issues = reservedFieldIssues(value, ["project", "issuetype", "status", "comment"]);
+    if (Object.hasOwn(value, "assignee")) {
+      issues.push({ path: ["assignee"], issue: "Transition fields cannot set assignee. Use assign_issue." });
     }
-  }
-  if (Object.hasOwn(value, "assignee")) {
-    context.addIssue({
-      code: "custom",
-      path: ["assignee"],
-      message: "Transition fields cannot set assignee. Use assign_issue.",
-    });
-  }
-});
+    return issues;
+  }),
+);
 
 export const inputSchemas = {
-  jira_get_access: z.strictObject({
-    projectKey: projectKeySchema.optional(),
-    issueKey: issueKeySchema.optional(),
-  }).refine(value => value.projectKey === undefined || value.issueKey === undefined, {
-    message: "Choose projectKey or issueKey, not both",
-  }),
-  jira_list_projects: z.strictObject({ projectKey: projectKeySchema.optional(), ...page }),
-  jira_get_project: z.strictObject({
+  jira_get_access: Schema.Struct({
+    projectKey: Schema.optionalKey(projectKeySchema),
+    issueKey: Schema.optionalKey(issueKeySchema),
+  }).check(
+    Schema.makeFilter(
+      (value) =>
+        value.projectKey === undefined || value.issueKey === undefined || "Choose projectKey or issueKey, not both",
+    ),
+  ),
+  jira_list_projects: Schema.Struct({ projectKey: Schema.optionalKey(projectKeySchema), ...page }),
+  jira_get_project: Schema.Struct({
     projectKey: projectKeySchema,
     ...page,
-    collections: z.array(z.enum(defaultCollections)).min(1).max(3).default([...defaultCollections]),
+    collections: defaulted(
+      array(Schema.Literals(defaultCollections)).check(Schema.isMinLength(1), Schema.isMaxLength(3)),
+      [...defaultCollections],
+    ),
   }),
-  jira_list_fields: z.strictObject({
-    filter: z.string().max(200).optional(),
-    customOnly: z.boolean().default(false),
+  jira_list_fields: Schema.Struct({
+    filter: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
+    customOnly: defaulted(Schema.Boolean, false),
     ...page,
   }),
-  jira_search_issues: z.strictObject({
-    jql: z.string().min(1).max(8000),
+  jira_search_issues: Schema.Struct({
+    jql: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(8000)),
     fields,
     ...page,
   }),
-  jira_get_issue: z.strictObject({
+  jira_get_issue: Schema.Struct({
     issueKey: issueKeySchema,
     fields,
-    includeChangelog: z.boolean().default(false),
+    includeChangelog: defaulted(Schema.Boolean, false),
   }),
-  jira_list_comments: z.strictObject({ issueKey: issueKeySchema, ...page }),
-  jira_list_remote_links: z.strictObject({ issueKey: issueKeySchema, ...page }),
-  jira_list_transitions: z.strictObject({ issueKey: issueKeySchema, ...page }),
-  jira_read_issue_field: z.strictObject({
+  jira_list_comments: Schema.Struct({ issueKey: issueKeySchema, ...page }),
+  jira_list_remote_links: Schema.Struct({ issueKey: issueKeySchema, ...page }),
+  jira_list_transitions: Schema.Struct({ issueKey: issueKeySchema, ...page }),
+  jira_read_issue_field: Schema.Struct({
     issueKey: issueKeySchema,
     fieldId: fieldIdSchema,
-    offset: z.number().int().nonnegative().default(0),
-    length: z.number().int().min(1).max(8000).default(4000),
-    expectedUpdated: updatedSchema.optional(),
-  }).refine(value => value.offset === 0 || value.expectedUpdated !== undefined, {
-    message: "expectedUpdated is required after the first text window",
-  }),
-  jira_read_comment: z.strictObject({
+    offset: defaulted(nonnegativeInt, 0),
+    length: defaulted(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(8000)), 4000),
+    expectedUpdated: Schema.optionalKey(updatedSchema),
+  }).check(
+    Schema.makeFilter(
+      (value) =>
+        value.offset === 0 ||
+        value.expectedUpdated !== undefined ||
+        "expectedUpdated is required after the first text window",
+    ),
+  ),
+  jira_read_comment: Schema.Struct({
     issueKey: issueKeySchema,
     commentId: commentIdSchema,
-    offset: z.number().int().nonnegative().default(0),
-    length: z.number().int().min(1).max(8000).default(4000),
-    expectedUpdated: updatedSchema.optional(),
-  }).refine(value => value.offset === 0 || value.expectedUpdated !== undefined, {
-    message: "expectedUpdated is required after the first text window",
-  }),
-  jira_list_boards: z.strictObject({
-    name: z.string().max(200).optional(),
-    type: z.enum(["scrum", "kanban"]).optional(),
+    offset: defaulted(nonnegativeInt, 0),
+    length: defaulted(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(8000)), 4000),
+    expectedUpdated: Schema.optionalKey(updatedSchema),
+  }).check(
+    Schema.makeFilter(
+      (value) =>
+        value.offset === 0 ||
+        value.expectedUpdated !== undefined ||
+        "expectedUpdated is required after the first text window",
+    ),
+  ),
+  jira_list_boards: Schema.Struct({
+    name: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
+    type: Schema.optionalKey(Schema.Literals(["scrum", "kanban"])),
     ...page,
   }),
-  jira_get_board: z.strictObject({ boardId: boardIdSchema }),
-  jira_list_board_issues: z.strictObject({ boardId: boardIdSchema, fields, ...page }),
-  jira_list_sprints: z.strictObject({
+  jira_get_board: Schema.Struct({ boardId: boardIdSchema }),
+  jira_list_board_issues: Schema.Struct({ boardId: boardIdSchema, fields, ...page }),
+  jira_list_sprints: Schema.Struct({
     boardId: boardIdSchema,
-    state: z.array(z.enum(["active", "future", "closed"])).min(1).max(3).optional(),
+    state: Schema.optionalKey(
+      array(Schema.Literals(["active", "future", "closed"])).check(Schema.isMinLength(1), Schema.isMaxLength(3)),
+    ),
     ...page,
   }),
-  jira_get_create_metadata: z.strictObject({
+  jira_get_create_metadata: Schema.Struct({
     projectKey: projectKeySchema,
-    issueTypeId: issueTypeIdSchema.optional(),
+    issueTypeId: Schema.optionalKey(issueTypeIdSchema),
     ...page,
   }),
-  jira_get_edit_metadata: z.strictObject({ issueKey: issueKeySchema, ...page }),
-  jira_find_assignable_users: z.strictObject({
+  jira_get_edit_metadata: Schema.Struct({ issueKey: issueKeySchema, ...page }),
+  jira_find_assignable_users: Schema.Struct({
     projectKey: projectKeySchema,
-    issueKey: issueKeySchema.optional(),
-    query: z.string().min(1).max(200),
+    issueKey: Schema.optionalKey(issueKeySchema),
+    query: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
     ...page,
   }),
-  jira_list_worklogs: z.strictObject({ issueKey: issueKeySchema, ...page }),
-  jira_list_favourite_filters: z.strictObject({ ...page }),
-  jira_list_dashboards: z.strictObject({ ...page }),
-  jira_list_attachments: z.strictObject({ issueKey: issueKeySchema, ...page }),
+  jira_list_worklogs: Schema.Struct({ issueKey: issueKeySchema, ...page }),
+  jira_list_favourite_filters: Schema.Struct({ ...page }),
+  jira_list_dashboards: Schema.Struct({ ...page }),
+  jira_list_attachments: Schema.Struct({ issueKey: issueKeySchema, ...page }),
   // Implemented for direct callers and synthetic safety coverage; not registered until the byte-content gate passes.
-  jira_read_attachment: z.strictObject({ issueKey: issueKeySchema, attachmentId: attachmentIdSchema }),
-  jira_create_issue: z.strictObject({
+  jira_read_attachment: Schema.Struct({ issueKey: issueKeySchema, attachmentId: attachmentIdSchema }),
+  jira_create_issue: Schema.Struct({
     projectKey: projectKeySchema,
     issueTypeId: issueTypeIdSchema,
     fields: createMutationFields,
   }),
-  jira_update_issue: z.strictObject({
+  jira_update_issue: Schema.Struct({
     issueKey: issueKeySchema,
     expectedUpdated: updatedSchema,
     fields: updateMutationFields,
   }),
-  jira_assign_issue: z.strictObject({
+  jira_assign_issue: Schema.Struct({
     issueKey: issueKeySchema,
     expectedUpdated: updatedSchema,
-    assignee: z.union([
-      z.strictObject({ name: userNameSchema }),
-      z.null(),
-    ]),
+    assignee: assigneeSchema,
   }),
-  jira_add_comment: z.strictObject({
+  jira_add_comment: Schema.Struct({
     issueKey: issueKeySchema,
-    ...commentInputSchema.shape,
+    ...commentInputSchema.fields,
   }),
-  jira_transition_issue: z.strictObject({
+  jira_transition_issue: Schema.Struct({
     issueKey: issueKeySchema,
     expectedUpdated: updatedSchema,
     transitionId: transitionIdSchema,
-    fields: transitionFields.default({}),
-    comment: commentInputSchema.optional(),
+    fields: defaulted(transitionFields, {}),
+    comment: Schema.optionalKey(commentInputSchema),
   }),
 } as const;
 
 export type ToolName = keyof typeof inputSchemas;
-export type ToolInput<K extends ToolName> = z.output<(typeof inputSchemas)[K]>;
+export type ToolInput<K extends ToolName> = (typeof inputSchemas)[K]["Type"];
 
-const provenanceSchema = z.object({ jiraUrl: z.string().url(), observedAt: z.string().min(1) });
-const pageEvidenceSchema = z.union([
-  z.object({ source: z.literal("total"), total: z.number().int().nonnegative() }),
-  z.object({
-    source: z.literal("isLast"),
-    isLast: z.boolean(),
-    total: z.number().int().nonnegative().optional(),
+const provenanceSchema = Schema.Struct({ jiraUrl: url, observedAt: Schema.String.check(Schema.isMinLength(1)) });
+const pageEvidenceSchema = Schema.Union([
+  Schema.Struct({ source: Schema.Literal("total"), total: nonnegativeInt }),
+  Schema.Struct({
+    source: Schema.Literal("isLast"),
+    isLast: Schema.Boolean,
+    total: Schema.optional(nonnegativeInt),
   }),
-  z.object({ source: z.literal("catalog"), total: z.number().int().nonnegative() }),
-  z.object({ source: z.literal("unknown") }),
+  Schema.Struct({ source: Schema.Literal("catalog"), total: nonnegativeInt }),
+  Schema.Struct({ source: Schema.Literal("unknown") }),
 ]);
-const pageSchema = <T extends z.ZodType>(item: T) => z.object({
-  items: z.array(item),
-  startAt: z.number().int().nonnegative(),
-  returnedCount: z.number().int().nonnegative(),
-  upstream: pageEvidenceSchema,
-}).and(z.discriminatedUnion("hasMore", [
-  z.object({ hasMore: z.literal(true), nextStartAt: z.number().int().nonnegative() }),
-  z.object({ hasMore: z.literal(false), nextStartAt: z.never().optional() }),
-  z.object({ hasMore: z.literal("unknown"), nextStartAt: z.never().optional() }),
-]));
-const namedValueSchema = z.object({ id: z.string(), name: z.string() });
-const projectSummarySchema = z.object({
+const pageSchema = <S extends Schema.Top>(item: S) => {
+  const fields = {
+    items: array(item),
+    startAt: nonnegativeInt,
+    returnedCount: nonnegativeInt,
+    upstream: pageEvidenceSchema,
+  };
+  return Schema.Union([
+    Schema.Struct({ ...fields, hasMore: Schema.Literal(true), nextStartAt: nonnegativeInt }),
+    Schema.Struct({ ...fields, hasMore: Schema.Literal(false), nextStartAt: Schema.optional(Schema.Never) }),
+    Schema.Struct({ ...fields, hasMore: Schema.Literal("unknown"), nextStartAt: Schema.optional(Schema.Never) }),
+  ]);
+};
+const namedValueSchema = Schema.Struct({ id: Schema.String, name: Schema.String });
+const projectSummarySchema = Schema.Struct({
   id: projectIdSchema,
   key: projectKeySchema,
-  name: z.string(),
-  type: z.string(),
+  name: Schema.String,
+  type: Schema.String,
 });
-const fieldDefinitionSchema = z.object({
+const fieldDefinitionSchema = Schema.Struct({
   id: fieldIdSchema,
-  name: z.string(),
-  custom: z.boolean(),
-  schema: z.record(z.string(), jsonSchema).nullable(),
+  name: Schema.String,
+  custom: Schema.Boolean,
+  schema: Schema.NullOr(Schema.Record(Schema.String, jsonSchema)),
 });
-const issueSummarySchema = z.object({
+const issueSummarySchema = Schema.Struct({
   id: issueIdSchema,
   key: issueKeySchema,
-  browseUrl: z.string().url(),
+  browseUrl: url,
   updated: updatedSchema,
-  fields: z.record(fieldIdSchema, z.unknown()),
+  fields: Schema.Record(fieldIdSchema, Schema.Unknown),
 });
-const issueLinkSchema = z.object({
-  id: z.string(),
-  type: z.string(),
-  direction: z.enum(["inward", "outward"]),
+const issueLinkSchema = Schema.Struct({
+  id: Schema.String,
+  type: Schema.String,
+  direction: Schema.Literals(["inward", "outward"]),
   otherIssue: issueKeySchema,
 });
-const historyEntrySchema = z.object({
-  id: z.string(),
-  created: z.string(),
-  author: z.object({ displayName: z.string(), name: userNameSchema.optional(), active: z.boolean().optional() }).nullable(),
-  changes: z.array(z.object({
-    field: z.string(),
-    fieldId: fieldIdSchema.optional(),
-    from: z.string().nullable(),
-    to: z.string().nullable(),
-  })),
+const historyEntrySchema = Schema.Struct({
+  id: Schema.String,
+  created: Schema.String,
+  author: Schema.NullOr(
+    Schema.Struct({
+      displayName: Schema.String,
+      name: Schema.optional(userNameSchema),
+      active: Schema.optional(Schema.Boolean),
+    }),
+  ),
+  changes: array(
+    Schema.Struct({
+      field: Schema.String,
+      fieldId: Schema.optional(fieldIdSchema),
+      from: Schema.NullOr(Schema.String),
+      to: Schema.NullOr(Schema.String),
+    }),
+  ),
 });
-const changelogSchema = z.union([
-  z.object({ requested: z.literal(false) }),
-  z.object({
-    requested: z.literal(true),
-    entries: z.array(historyEntrySchema),
-    returnedCount: z.number().int().nonnegative(),
-    startAt: z.number().int().nonnegative().optional(),
-    total: z.number().int().nonnegative().optional(),
-    completeness: z.enum(["complete", "partial", "unknown"]),
-    continuation: z.object({ supported: z.literal(false), reason: z.literal("endpoint_unverified") }),
+const changelogSchema = Schema.Union([
+  Schema.Struct({ requested: Schema.Literal(false) }),
+  Schema.Struct({
+    requested: Schema.Literal(true),
+    entries: array(historyEntrySchema),
+    returnedCount: nonnegativeInt,
+    startAt: Schema.optional(nonnegativeInt),
+    total: Schema.optional(nonnegativeInt),
+    completeness: Schema.Literals(["complete", "partial", "unknown"]),
+    continuation: Schema.Struct({ supported: Schema.Literal(false), reason: Schema.Literal("endpoint_unverified") }),
   }),
 ]);
-const issueSchema = issueSummarySchema.extend({
-  names: z.record(fieldIdSchema, z.string()),
-  schemas: z.record(fieldIdSchema, z.record(z.string(), jsonSchema)),
-  links: z.array(issueLinkSchema),
+const issueSchema = Schema.Struct({
+  ...issueSummarySchema.fields,
+  names: Schema.Record(fieldIdSchema, Schema.String),
+  schemas: Schema.Record(fieldIdSchema, Schema.Record(Schema.String, jsonSchema)),
+  links: array(issueLinkSchema),
   changelog: changelogSchema,
 });
-const userSummarySchema = z.object({
-  displayName: z.string(),
-  name: userNameSchema.optional(),
-  active: z.boolean().optional(),
+const userSummarySchema = Schema.Struct({
+  displayName: Schema.String,
+  name: Schema.optional(userNameSchema),
+  active: Schema.optional(Schema.Boolean),
 });
-const accessSchema = z.object({
+const accessSchema = Schema.Struct({
   user: userSummarySchema,
-  serverVersion: z.string(),
-  scope: z.discriminatedUnion("kind", [
-    z.object({ kind: z.literal("global") }),
-    z.object({ kind: z.literal("project"), projectKey: projectKeySchema }),
-    z.object({ kind: z.literal("issue"), issueKey: issueKeySchema }),
+  serverVersion: Schema.String,
+  scope: Schema.Union([
+    Schema.Struct({ kind: Schema.Literal("global") }),
+    Schema.Struct({ kind: Schema.Literal("project"), projectKey: projectKeySchema }),
+    Schema.Struct({ kind: Schema.Literal("issue"), issueKey: issueKeySchema }),
   ]),
-  permissions: z.record(z.string(), z.enum(["allowed", "denied", "unknown"])),
+  permissions: Schema.Record(Schema.String, Schema.Literals(["allowed", "denied", "unknown"])),
 });
-const accessCapabilitiesSchema = z.object({
-  writesEnabled: z.boolean(),
-  writeTools: z.array(z.string()),
-  api: z.literal("self-managed-rest-v2"),
+const accessCapabilitiesSchema = Schema.Struct({
+  writesEnabled: Schema.Boolean,
+  writeTools: array(Schema.String),
+  api: Schema.Literal("self-managed-rest-v2"),
 });
-const projectSchema = projectSummarySchema.extend({
-  description: z.string().nullable(),
-  collections: z.object({
-    issueTypes: pageSchema(namedValueSchema).optional(),
-    components: pageSchema(namedValueSchema).optional(),
-    versions: pageSchema(namedValueSchema).optional(),
+const projectSchema = Schema.Struct({
+  ...projectSummarySchema.fields,
+  description: Schema.NullOr(Schema.String),
+  collections: Schema.Struct({
+    issueTypes: Schema.optional(pageSchema(namedValueSchema)),
+    components: Schema.optional(pageSchema(namedValueSchema)),
+    versions: Schema.optional(pageSchema(namedValueSchema)),
   }),
 });
-const commentSchema = z.object({
+const commentSchema = Schema.Struct({
   id: commentIdSchema,
   issueKey: issueKeySchema,
-  body: z.string().nullable().optional(),
-  author: userSummarySchema.nullable(),
-  created: z.string(),
+  body: Schema.optional(Schema.NullOr(Schema.String)),
+  author: Schema.NullOr(userSummarySchema),
+  created: Schema.String,
   updated: updatedSchema,
 });
-const remoteLinkSchema = z.object({ id: z.string(), title: z.string(), url: z.string().url() });
-const fieldMetadataSchema = z.object({
+const remoteLinkSchema = Schema.Struct({ id: Schema.String, title: Schema.String, url: url });
+const fieldMetadataSchema = Schema.Struct({
   id: fieldIdSchema,
-  name: z.string(),
-  required: z.union([z.boolean(), z.literal("unknown")]),
-  schema: z.record(z.string(), jsonSchema).nullable(),
-  operations: z.union([z.array(z.string()), z.literal("unknown")]),
-  allowedValues: z.union([z.array(z.unknown()), z.literal("unknown")]),
-  defaultValue: z.unknown().optional(),
+  name: Schema.String,
+  required: Schema.Union([Schema.Boolean, Schema.Literal("unknown")]),
+  schema: Schema.NullOr(Schema.Record(Schema.String, jsonSchema)),
+  operations: Schema.Union([array(Schema.String), Schema.Literal("unknown")]),
+  allowedValues: Schema.Union([array(Schema.Unknown), Schema.Literal("unknown")]),
+  defaultValue: Schema.optional(Schema.Unknown),
 });
-const transitionSchema = z.object({
+const transitionSchema = Schema.Struct({
   id: transitionIdSchema,
-  name: z.string(),
+  name: Schema.String,
   targetStatus: namedValueSchema,
-  fields: z.array(fieldMetadataSchema),
+  fields: array(fieldMetadataSchema),
 });
-const boardSchema = z.object({
+const boardSchema = Schema.Struct({
   id: boardIdSchema,
-  name: z.string(),
-  type: z.enum(["scrum", "kanban"]),
+  name: Schema.String,
+  type: Schema.Literals(["scrum", "kanban"]),
 });
-const boardDetailSchema = boardSchema.extend({ configuration: z.record(z.string(), jsonSchema) });
-const sprintSchema = z.object({
-  id: z.number().int().positive(),
-  name: z.string(),
-  state: z.enum(["active", "future", "closed"]),
-  startDate: z.string().optional(),
-  endDate: z.string().optional(),
-  completeDate: z.string().optional(),
-  goal: z.string().optional(),
+const boardDetailSchema = Schema.Struct({
+  ...boardSchema.fields,
+  configuration: Schema.Record(Schema.String, jsonSchema),
 });
-const createMetadataSchema = z.discriminatedUnion("kind", [
-  z.object({
-    kind: z.literal("issueTypes"),
+const sprintSchema = Schema.Struct({
+  id: positiveInt,
+  name: Schema.String,
+  state: Schema.Literals(["active", "future", "closed"]),
+  startDate: Schema.optional(Schema.String),
+  endDate: Schema.optional(Schema.String),
+  completeDate: Schema.optional(Schema.String),
+  goal: Schema.optional(Schema.String),
+});
+const createMetadataSchema = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("issueTypes"),
     projectKey: projectKeySchema,
-    page: pageSchema(z.object({ id: issueTypeIdSchema, name: z.string() })),
+    page: pageSchema(Schema.Struct({ id: issueTypeIdSchema, name: Schema.String })),
   }),
-  z.object({
-    kind: z.literal("fields"),
+  Schema.Struct({
+    kind: Schema.Literal("fields"),
     projectKey: projectKeySchema,
     issueTypeId: issueTypeIdSchema,
     page: pageSchema(fieldMetadataSchema),
   }),
 ]);
-const assignableUserSchema = z.object({
-  name: userNameSchema.optional(),
-  key: z.string().optional(),
-  displayName: z.string(),
-  active: z.boolean(),
-}).refine(user => user.name !== undefined || user.key !== undefined);
-const worklogSchema = z.object({
-  id: z.string(),
-  author: userSummarySchema.nullable(),
-  started: z.string(),
-  timeSpentSeconds: z.number().int().nonnegative(),
-  comment: z.string().nullable(),
+const assignableUserSchema = Schema.Struct({
+  name: Schema.optional(userNameSchema),
+  key: Schema.optional(Schema.String),
+  displayName: Schema.String,
+  active: Schema.Boolean,
+}).check(Schema.makeFilter((user) => user.name !== undefined || user.key !== undefined));
+const worklogSchema = Schema.Struct({
+  id: Schema.String,
+  author: Schema.NullOr(userSummarySchema),
+  started: Schema.String,
+  timeSpentSeconds: nonnegativeInt,
+  comment: Schema.NullOr(Schema.String),
 });
-const filterSchema = z.object({ id: z.string(), name: z.string(), jql: z.string(), browseUrl: z.string().url() });
-const dashboardSchema = z.object({ id: z.string(), name: z.string(), browseUrl: z.string().url() });
-const attachmentSchema = z.object({
+const filterSchema = Schema.Struct({ id: Schema.String, name: Schema.String, jql: Schema.String, browseUrl: url });
+const dashboardSchema = Schema.Struct({ id: Schema.String, name: Schema.String, browseUrl: url });
+const attachmentSchema = Schema.Struct({
   id: attachmentIdSchema,
-  filename: z.string(),
-  mimeType: z.string(),
-  sizeBytes: z.number().int().nonnegative(),
-  created: z.string(),
+  filename: Schema.String,
+  mimeType: Schema.String,
+  sizeBytes: nonnegativeInt,
+  created: Schema.String,
 });
 const textWindowFields = {
-  text: z.string(),
-  encoding: z.enum(["plain", "json"]),
-  offset: z.number().int().nonnegative(),
-  returnedCount: z.number().int().nonnegative(),
-  totalCodePoints: z.number().int().nonnegative(),
+  text: Schema.String,
+  encoding: Schema.Literals(["plain", "json"]),
+  offset: nonnegativeInt,
+  returnedCount: nonnegativeInt,
+  totalCodePoints: nonnegativeInt,
   updated: updatedSchema,
 };
-const textWindowSchema = z.discriminatedUnion("complete", [
-  z.object({ ...textWindowFields, complete: z.literal(true), nextOffset: z.never().optional() }),
-  z.object({ ...textWindowFields, complete: z.literal(false), nextOffset: z.number().int().nonnegative() }),
+const textWindowSchema = Schema.Union([
+  Schema.Struct({ ...textWindowFields, complete: Schema.Literal(true), nextOffset: Schema.optional(Schema.Never) }),
+  Schema.Struct({ ...textWindowFields, complete: Schema.Literal(false), nextOffset: nonnegativeInt }),
 ]);
-const attachmentContentSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("text"), mimeType: z.string(), text: z.string() }),
-  z.object({ kind: z.literal("image"), mimeType: z.string(), base64: z.string() }),
+const attachmentContentSchema = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("text"), mimeType: Schema.String, text: Schema.String }),
+  Schema.Struct({ kind: Schema.Literal("image"), mimeType: Schema.String, base64: Schema.String }),
 ]);
-const omissionSchema = z.object({
-  path: z.string(),
-  reason: z.literal("result_limit"),
-  recovery: z.union([
-    z.object({
-      tool: z.literal("jira_read_issue_field"),
+const omissionSchema = Schema.Struct({
+  path: Schema.String,
+  reason: Schema.Literal("result_limit"),
+  recovery: Schema.Union([
+    Schema.Struct({
+      tool: Schema.Literal("jira_read_issue_field"),
       issueKey: issueKeySchema,
       fieldId: fieldIdSchema,
       expectedUpdated: updatedSchema,
     }),
-    z.object({
-      tool: z.literal("jira_read_comment"),
+    Schema.Struct({
+      tool: Schema.Literal("jira_read_comment"),
       issueKey: issueKeySchema,
       commentId: commentIdSchema,
       expectedUpdated: updatedSchema,
     }),
-    z.object({ action: z.literal("select_fewer_fields") }),
-    z.object({ action: z.literal("unavailable"), explanation: z.string() }),
+    Schema.Struct({ action: Schema.Literal("select_fewer_fields") }),
+    Schema.Struct({ action: Schema.Literal("unavailable"), explanation: Schema.String }),
   ]),
 });
-const readResultSchema = <T extends z.ZodType>(data: T) => z.object({
-  data,
-  provenance: provenanceSchema,
-  omissions: z.array(omissionSchema),
+const readResultSchema = <T extends Schema.Top>(data: T) =>
+  Schema.Struct({
+    data,
+    provenance: provenanceSchema,
+    omissions: array(omissionSchema),
+  });
+const mutationSnapshotSchema = Schema.Struct({
+  updated: Schema.optional(updatedSchema),
+  status: Schema.NullOr(
+    Schema.Struct({
+      id: Schema.optional(Schema.String),
+      name: Schema.optional(Schema.String),
+      idTruncated: Schema.optional(Schema.Boolean),
+      nameTruncated: Schema.optional(Schema.Boolean),
+    }),
+  ),
+  fields: Schema.Record(fieldIdSchema, Schema.Unknown),
 });
-const mutationSnapshotSchema = z.object({
-  updated: updatedSchema.optional(),
-  status: z.object({
-    id: z.string().optional(),
-    name: z.string().optional(),
-    idTruncated: z.boolean().optional(),
-    nameTruncated: z.boolean().optional(),
-  }).nullable(),
-  fields: z.record(fieldIdSchema, z.unknown()),
-});
-const mutationDataSchema = z.object({
-  operation: z.enum(["create_issue", "update_issue", "assign_issue", "add_comment", "transition_issue"]),
-  outcome: z.enum(["confirmed", "unknown"]),
-  jiraUrl: z.string().url(),
-  issueKey: issueKeySchema.optional(),
-  issueId: issueIdSchema.optional(),
-  browseUrl: z.string().url().optional(),
-  changedFields: z.array(fieldIdSchema),
-  before: mutationSnapshotSchema.nullable(),
-  after: mutationSnapshotSchema.nullable(),
-  comment: z.object({
-    id: commentIdSchema,
-    url: z.string().url().max(4096),
-    body: z.string().max(8192).optional(),
-    created: z.string().min(1).max(128).optional(),
-    updated: z.string().min(1).max(128).optional(),
-  }).optional(),
-  transitionId: transitionIdSchema.optional(),
-  destinationStatus: z.object({ id: z.string().min(1).max(128), name: z.string().max(512).optional() }).optional(),
-  startedAt: z.string().min(1),
-  finishedAt: z.string().min(1),
-  concurrency: z.literal("preflight_only").optional(),
-  message: z.string().optional(),
-  reconciliation: z.object({
-    action: z.enum(["read_issue", "list_comments"]),
-    issueKey: issueKeySchema.optional(),
-    issueId: issueIdSchema.optional(),
-    projectKey: projectKeySchema.optional(),
-  }).refine(value => value.action !== "list_comments" || value.issueKey !== undefined).optional(),
+const mutationDataSchema = Schema.Struct({
+  operation: Schema.Literals(["create_issue", "update_issue", "assign_issue", "add_comment", "transition_issue"]),
+  outcome: Schema.Literals(["confirmed", "unknown"]),
+  jiraUrl: url,
+  issueKey: Schema.optional(issueKeySchema),
+  issueId: Schema.optional(issueIdSchema),
+  browseUrl: Schema.optional(url),
+  changedFields: array(fieldIdSchema),
+  before: Schema.NullOr(mutationSnapshotSchema),
+  after: Schema.NullOr(mutationSnapshotSchema),
+  comment: Schema.optional(
+    Schema.Struct({
+      id: commentIdSchema,
+      url: url.check(Schema.isMaxLength(4096)),
+      body: Schema.optional(Schema.String.check(Schema.isMaxLength(8192))),
+      created: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128))),
+      updated: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128))),
+    }),
+  ),
+  transitionId: Schema.optional(transitionIdSchema),
+  destinationStatus: Schema.optional(
+    Schema.Struct({
+      id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
+      name: Schema.optional(Schema.String.check(Schema.isMaxLength(512))),
+    }),
+  ),
+  startedAt: Schema.String.check(Schema.isMinLength(1)),
+  finishedAt: Schema.String.check(Schema.isMinLength(1)),
+  concurrency: Schema.optional(Schema.Literal("preflight_only")),
+  message: Schema.optional(Schema.String),
+  reconciliation: Schema.optional(
+    Schema.Struct({
+      action: Schema.Literals(["read_issue", "list_comments"]),
+      issueKey: Schema.optional(issueKeySchema),
+      issueId: Schema.optional(issueIdSchema),
+      projectKey: Schema.optional(projectKeySchema),
+    }).check(Schema.makeFilter((value) => value.action !== "list_comments" || value.issueKey !== undefined)),
+  ),
 });
 const mutationResultSchema = readResultSchema(mutationDataSchema);
 
 export const outputSchemas = {
-  jira_get_access: readResultSchema(accessSchema).extend({ capabilities: accessCapabilitiesSchema }),
+  jira_get_access: Schema.Struct({ ...readResultSchema(accessSchema).fields, capabilities: accessCapabilitiesSchema }),
   jira_list_projects: readResultSchema(pageSchema(projectSummarySchema)),
   jira_get_project: readResultSchema(projectSchema),
   jira_list_fields: readResultSchema(pageSchema(fieldDefinitionSchema)),
@@ -501,7 +608,9 @@ export const outputSchemas = {
   jira_list_board_issues: readResultSchema(pageSchema(issueSummarySchema)),
   jira_list_sprints: readResultSchema(pageSchema(sprintSchema)),
   jira_get_create_metadata: readResultSchema(createMetadataSchema),
-  jira_get_edit_metadata: readResultSchema(z.object({ issueKey: issueKeySchema, page: pageSchema(fieldMetadataSchema) })),
+  jira_get_edit_metadata: readResultSchema(
+    Schema.Struct({ issueKey: issueKeySchema, page: pageSchema(fieldMetadataSchema) }),
+  ),
   jira_find_assignable_users: readResultSchema(pageSchema(assignableUserSchema)),
   jira_list_worklogs: readResultSchema(pageSchema(worklogSchema)),
   jira_list_favourite_filters: readResultSchema(pageSchema(filterSchema)),
@@ -515,10 +624,10 @@ export const outputSchemas = {
   jira_transition_issue: mutationResultSchema,
 } as const;
 
-export type ToolOutput<K extends ToolName> = z.output<(typeof outputSchemas)[K]>;
-export type IssueKey = z.output<typeof issueKeySchema>;
-export type ProjectKey = z.output<typeof projectKeySchema>;
-export type FieldId = z.output<typeof fieldIdSchema>;
-export type Updated = z.output<typeof updatedSchema>;
-export type CommentId = z.output<typeof commentIdSchema>;
+export type ToolOutput<K extends ToolName> = (typeof outputSchemas)[K]["Type"];
+export type IssueKey = typeof issueKeySchema.Type;
+export type ProjectKey = typeof projectKeySchema.Type;
+export type FieldId = typeof fieldIdSchema.Type;
+export type Updated = typeof updatedSchema.Type;
+export type CommentId = typeof commentIdSchema.Type;
 export type JsonValue = Json;

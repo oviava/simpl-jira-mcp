@@ -1,15 +1,45 @@
 /** Design sketch: public tool inputs and semantic identifiers, using Zod 4. */
 import * as z from "zod/v4";
 
-export const issueKeySchema = z.string().max(255).regex(/^[A-Z][A-Z0-9_]*-[1-9][0-9]*$/).brand<"IssueKey">();
-export const projectKeySchema = z.string().max(255).regex(/^[A-Z][A-Z0-9_]*$/).brand<"ProjectKey">();
-export const fieldIdSchema = z.string().max(100).regex(/^[A-Za-z][A-Za-z0-9_]*$/).brand<"FieldId">();
-export const issueIdSchema = z.string().regex(/^[1-9][0-9]*$/).brand<"IssueId">();
-export const projectIdSchema = z.string().regex(/^[1-9][0-9]*$/).brand<"ProjectId">();
-export const issueTypeIdSchema = z.string().regex(/^[1-9][0-9]*$/).brand<"IssueTypeId">();
-export const commentIdSchema = z.string().regex(/^[1-9][0-9]*$/).brand<"CommentId">();
-export const transitionIdSchema = z.string().regex(/^[1-9][0-9]*$/).brand<"TransitionId">();
-export const attachmentIdSchema = z.string().regex(/^[1-9][0-9]*$/).brand<"AttachmentId">();
+export const issueKeySchema = z
+  .string()
+  .max(255)
+  .regex(/^[A-Z][A-Z0-9_]*-[1-9][0-9]*$/)
+  .brand<"IssueKey">();
+export const projectKeySchema = z
+  .string()
+  .max(255)
+  .regex(/^[A-Z][A-Z0-9_]*$/)
+  .brand<"ProjectKey">();
+export const fieldIdSchema = z
+  .string()
+  .max(100)
+  .regex(/^[A-Za-z][A-Za-z0-9_]*$/)
+  .brand<"FieldId">();
+export const issueIdSchema = z
+  .string()
+  .regex(/^[1-9][0-9]*$/)
+  .brand<"IssueId">();
+export const projectIdSchema = z
+  .string()
+  .regex(/^[1-9][0-9]*$/)
+  .brand<"ProjectId">();
+export const issueTypeIdSchema = z
+  .string()
+  .regex(/^[1-9][0-9]*$/)
+  .brand<"IssueTypeId">();
+export const commentIdSchema = z
+  .string()
+  .regex(/^[1-9][0-9]*$/)
+  .brand<"CommentId">();
+export const transitionIdSchema = z
+  .string()
+  .regex(/^[1-9][0-9]*$/)
+  .brand<"TransitionId">();
+export const attachmentIdSchema = z
+  .string()
+  .regex(/^[1-9][0-9]*$/)
+  .brand<"AttachmentId">();
 export const boardIdSchema = z.number().int().positive().brand<"BoardId">();
 export const updatedSchema = z.string().min(1).max(64).brand<"Updated">();
 export const userNameSchema = z.string().min(1).max(255).brand<"UserName">();
@@ -45,19 +75,28 @@ const requireSnapshot = <T extends { offset: number; expectedUpdated?: Updated |
 
 /** Schemas describe caller JSON. Handlers receive z.output, with defaults applied. */
 export const inputSchemas = {
-  jira_get_access: z.strictObject({
-    projectKey: projectKeySchema.optional(), issueKey: issueKeySchema.optional(),
-  }).refine(value => value.projectKey === undefined || value.issueKey === undefined, {
-    message: "Choose projectKey or issueKey, not both",
-  }),
+  jira_get_access: z
+    .strictObject({
+      projectKey: projectKeySchema.optional(),
+      issueKey: issueKeySchema.optional(),
+    })
+    .refine((value) => value.projectKey === undefined || value.issueKey === undefined, {
+      message: "Choose projectKey or issueKey, not both",
+    }),
   jira_list_projects: z.strictObject({ projectKey: projectKeySchema.optional(), ...page }),
   jira_get_project: z.strictObject({
-    ...project, ...page,
-    collections: z.array(z.enum(["issueTypes", "components", "versions"])).min(1).max(3)
+    ...project,
+    ...page,
+    collections: z
+      .array(z.enum(["issueTypes", "components", "versions"]))
+      .min(1)
+      .max(3)
       .default(["issueTypes", "components", "versions"]),
   }),
   jira_list_fields: z.strictObject({
-    filter: z.string().max(200).optional(), customOnly: z.boolean().default(false), ...page,
+    filter: z.string().max(200).optional(),
+    customOnly: z.boolean().default(false),
+    ...page,
   }),
   jira_search_issues: z.strictObject({ jql: z.string().min(1).max(8000), fields, ...page }),
   jira_get_issue: z.strictObject({ ...issue, fields, includeChangelog: z.boolean().default(false) }),
@@ -66,40 +105,58 @@ export const inputSchemas = {
   jira_list_transitions: z.strictObject({ ...issue, ...page }),
 
   // Recovery reads extend the original nine tools to make size limits usable.
-  jira_read_issue_field: z.strictObject({ ...issue, fieldId: fieldIdSchema, ...textWindow })
+  jira_read_issue_field: z
+    .strictObject({ ...issue, fieldId: fieldIdSchema, ...textWindow })
     .refine(requireSnapshot, { message: "expectedUpdated is required after the first text window" }),
-  jira_read_comment: z.strictObject({ ...issue, commentId: commentIdSchema, ...textWindow })
+  jira_read_comment: z
+    .strictObject({ ...issue, commentId: commentIdSchema, ...textWindow })
     .refine(requireSnapshot, { message: "expectedUpdated is required after the first text window" }),
 
   jira_list_boards: z.strictObject({
-    name: z.string().max(200).optional(), type: z.enum(["scrum", "kanban"]).optional(), ...page,
+    name: z.string().max(200).optional(),
+    type: z.enum(["scrum", "kanban"]).optional(),
+    ...page,
   }),
   jira_get_board: z.strictObject({ boardId: boardIdSchema }),
   jira_list_board_issues: z.strictObject({ boardId: boardIdSchema, fields, ...page }),
   jira_list_sprints: z.strictObject({
     boardId: boardIdSchema,
-    state: z.array(z.enum(["active", "future", "closed"])).min(1).max(3).optional(), ...page,
+    state: z
+      .array(z.enum(["active", "future", "closed"]))
+      .min(1)
+      .max(3)
+      .optional(),
+    ...page,
   }),
   jira_get_create_metadata: z.strictObject({ ...project, issueTypeId: issueTypeIdSchema.optional(), ...page }),
   jira_get_edit_metadata: z.strictObject({ ...issue, ...page }),
   jira_find_assignable_users: z.strictObject({
-    ...project, issueKey: issueKeySchema.optional(), query: z.string().min(1).max(200), ...page,
+    ...project,
+    issueKey: issueKeySchema.optional(),
+    query: z.string().min(1).max(200),
+    ...page,
   }),
   jira_create_issue: z.strictObject({ ...project, issueTypeId: issueTypeIdSchema, fields: fieldValues }),
   jira_update_issue: z.strictObject({
-    ...issue, fields: fieldValues.refine(value => Object.keys(value).length > 0),
+    ...issue,
+    fields: fieldValues.refine((value) => Object.keys(value).length > 0),
     expectedUpdated: updatedSchema.optional(),
   }),
   jira_add_comment: z.strictObject({ ...issue, body: z.string().min(1).max(64000) }),
   jira_assign_issue: z.strictObject({
-    ...issue, assignee: userNameSchema.nullable(), expectedUpdated: updatedSchema.optional(),
+    ...issue,
+    assignee: userNameSchema.nullable(),
+    expectedUpdated: updatedSchema.optional(),
   }),
   jira_transition_issue: z.strictObject({
-    ...issue, transitionId: transitionIdSchema, fields: fieldValues.optional(),
+    ...issue,
+    transitionId: transitionIdSchema,
+    fields: fieldValues.optional(),
     expectedUpdated: updatedSchema.optional(),
   }),
   jira_link_issues: z.strictObject({
-    inwardIssueKey: issueKeySchema, outwardIssueKey: issueKeySchema,
+    inwardIssueKey: issueKeySchema,
+    outwardIssueKey: issueKeySchema,
     linkType: z.string().min(1).max(200),
   }),
   jira_list_worklogs: z.strictObject({ ...issue, ...page }),

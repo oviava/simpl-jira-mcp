@@ -1,5 +1,9 @@
-const toolsets = ["issues", "activity", "catalogs", "agile", "issue_metadata", "writes"] as const;
-export type Toolset = typeof toolsets[number];
+import * as Schema from "effect/Schema";
+
+const toolset = Schema.Literals(["issues", "activity", "catalogs", "agile", "issue_metadata", "writes"]);
+const isToolset = Schema.is(toolset);
+const isBooleanFlag = Schema.is(Schema.Literals(["true", "false"]));
+export type Toolset = typeof toolset.Type;
 
 export type ToolScope = {
   readOnly?: boolean;
@@ -9,15 +13,15 @@ export type ToolScope = {
 };
 
 function names(value: string): Set<string> {
-  return new Set(value.split(",").map(name => name.trim()));
+  return new Set(value.split(",").map((name) => name.trim()));
 }
 
 function selectToolsets(value: string, setting: string): Set<Toolset> {
   const selected = names(value);
   for (const name of selected) {
-    if (!(toolsets as readonly string[]).includes(name)) throw new Error(`${setting} contains an unknown toolset.`);
+    if (!isToolset(name)) throw new Error(`${setting} contains an unknown toolset.`);
   }
-  return new Set(toolsets.filter(name => selected.has(name)));
+  return new Set(toolset.literals.filter((name) => selected.has(name)));
 }
 
 export function readToolScope(env: Record<string, string | undefined>, query = ""): ToolScope {
@@ -29,7 +33,7 @@ export function readToolScope(env: Record<string, string | undefined>, query = "
     }
   }
   const readOnly = params.get("read_only");
-  if (readOnly !== null && readOnly !== "true" && readOnly !== "false") {
+  if (readOnly !== null && !isBooleanFlag(readOnly)) {
     throw new Error("read_only must be true or false.");
   }
   const requested = params.get("toolsets");
@@ -37,6 +41,8 @@ export function readToolScope(env: Record<string, string | undefined>, query = "
     readOnly: readOnly === "true",
     ...(requested === null ? {} : { toolsets: selectToolsets(requested, "toolsets") }),
     ...(env.JIRA_TOOLSETS === undefined ? {} : { allowedToolsets: selectToolsets(env.JIRA_TOOLSETS, "JIRA_TOOLSETS") }),
-    ...(env.JIRA_ALLOWED_TOOLS === undefined ? {} : { allowedTools: env.JIRA_ALLOWED_TOOLS.trim() === "" ? new Set() : names(env.JIRA_ALLOWED_TOOLS) }),
+    ...(env.JIRA_ALLOWED_TOOLS === undefined
+      ? {}
+      : { allowedTools: env.JIRA_ALLOWED_TOOLS.trim() === "" ? new Set() : names(env.JIRA_ALLOWED_TOOLS) }),
   };
 }

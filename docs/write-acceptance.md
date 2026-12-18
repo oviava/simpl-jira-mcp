@@ -4,29 +4,29 @@ Live checks ran on 3 November 2026 against the configured self-managed Jira 10.3
 
 ## Generated test issues
 
-| Type | Issue | Relationship |
-| --- | --- | --- |
-| Epic | [SIMPL-36146](https://jira.simplprogramme.eu/browse/SIMPL-36146) | Parent test epic |
-| Task | [SIMPL-36147](https://jira.simplprogramme.eu/browse/SIMPL-36147) | Linked to the test epic |
+| Type  | Issue                                                            | Relationship            |
+| ----- | ---------------------------------------------------------------- | ----------------------- |
+| Epic  | [SIMPL-36146](https://jira.simplprogramme.eu/browse/SIMPL-36146) | Parent test epic        |
+| Task  | [SIMPL-36147](https://jira.simplprogramme.eu/browse/SIMPL-36147) | Linked to the test epic |
 | Story | [SIMPL-36148](https://jira.simplprogramme.eu/browse/SIMPL-36148) | Linked to the test epic |
-| Bug | [SIMPL-36149](https://jira.simplprogramme.eu/browse/SIMPL-36149) | Linked to the test epic |
+| Bug   | [SIMPL-36149](https://jira.simplprogramme.eu/browse/SIMPL-36149) | Linked to the test epic |
 
 Creation used current project/type metadata, including required custom-field options and the discovered epic relationship field. All four saved issues were read back. Their summaries, descriptions, and labels identify them as disposable MCP acceptance tests.
 
 ## Live results
 
-| Check | Result |
-| --- | --- |
-| Read-only stdio discovery and scoped access | Passed. The original 22 read tools remained available and reported the configured instance. |
-| Write-enabled discovery | Passed. The five additional tools had write annotations, and access reporting agreed with discovery. |
-| Create all four types | Passed. Saved IDs, keys, browse URLs, and supplied field values were confirmed. |
-| Group Bug, Task, and Story under the Epic | Passed. Each saved epic relationship was read back. |
-| Focused update | Passed. A Task summary replacement preserved its description and labels. |
-| Stale update | Passed. An old expected timestamp returned a conflict and did not overwrite the summary. |
-| Assignment and explicit unassignment | Passed. The authenticated identity was resolved and assigned, then unassigned, with readback after each operation. |
-| Native mention and retry reconciliation | Passed. Standalone comment [144779](https://jira.simplprogramme.eu/browse/SIMPL-36147?focusedCommentId=144779#comment-144779) contained a native self-mention and was found through existing comment reads. The mention did not assign the issue. |
-| Transition with fields and comment | Passed on the Story. Caller-selected transition `911` used an explicitly selected allowed resolution `10100`. Destination status `10115` and native comment [144833](https://jira.simplprogramme.eu/browse/SIMPL-36148?focusedCommentId=144833#comment-144833) were read back. |
-| Missing transition-comment effect | Correctly reported unknown. On the Task, transition `891` reached status `10213`, but Jira did not save its optional comment. The tool did not claim confirmation or retry. |
+| Check                                       | Result                                                                                                                                                                                                                                                                         |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Read-only stdio discovery and scoped access | Passed. The original 22 read tools remained available and reported the configured instance.                                                                                                                                                                                    |
+| Write-enabled discovery                     | Passed. The five additional tools had write annotations, and access reporting agreed with discovery.                                                                                                                                                                           |
+| Create all four types                       | Passed. Saved IDs, keys, browse URLs, and supplied field values were confirmed.                                                                                                                                                                                                |
+| Group Bug, Task, and Story under the Epic   | Passed. Each saved epic relationship was read back.                                                                                                                                                                                                                            |
+| Focused update                              | Passed. A Task summary replacement preserved its description and labels.                                                                                                                                                                                                       |
+| Stale update                                | Passed. An old expected timestamp returned a conflict and did not overwrite the summary.                                                                                                                                                                                       |
+| Assignment and explicit unassignment        | Passed. The authenticated identity was resolved and assigned, then unassigned, with readback after each operation.                                                                                                                                                             |
+| Native mention and retry reconciliation     | Passed. Standalone comment [144779](https://jira.simplprogramme.eu/browse/SIMPL-36147?focusedCommentId=144779#comment-144779) contained a native self-mention and was found through existing comment reads. The mention did not assign the issue.                              |
+| Transition with fields and comment          | Passed on the Story. Caller-selected transition `911` used an explicitly selected allowed resolution `10100`. Destination status `10115` and native comment [144833](https://jira.simplprogramme.eu/browse/SIMPL-36148?focusedCommentId=144833#comment-144833) were read back. |
+| Missing transition-comment effect           | Correctly reported unknown. On the Task, transition `891` reached status `10213`, but Jira did not save its optional comment. The tool did not claim confirmation or retry.                                                                                                    |
 
 ## Transition comment compatibility
 

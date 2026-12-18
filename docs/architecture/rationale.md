@@ -24,12 +24,12 @@ Choose A as the base because the current read catalog needs neither an operation
 
 The architect skill's arena skill and configured runner rule were absent. Candidate A ran on the available `gpt-5.6-sol` with maximum reasoning, and B on `gpt-6.1-sol`. No Claude or Grok review occurred. The comparison used the architect runner prompt, rationale template, and four design red flags directly.
 
-| Red flag | Screening result |
-| --- | --- |
-| Shallow module | Client methods complete reads or writes, including policy; callers do not coordinate internal stages. |
-| Information leakage | Jira wire schemas stay private; SDK context and result encoding stay in the adapter. |
+| Red flag               | Screening result                                                                                                                |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Shallow module         | Client methods complete reads or writes, including policy; callers do not coordinate internal stages.                           |
+| Information leakage    | Jira wire schemas stay private; SDK context and result encoding stay in the adapter.                                            |
 | Temporal decomposition | Modules own Jira knowledge, public schemas, protocol adaptation, or process lifecycle. There are no load/validate/save modules. |
-| Pass-through method | The adapter adds MCP validation, annotations, output checks, and error conversion. No second forwarding service exists. |
+| Pass-through method    | The adapter adds MCP validation, annotations, output checks, and error conversion. No second forwarding service exists.         |
 
 ## Tradeoffs accepted
 

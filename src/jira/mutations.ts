@@ -1,5 +1,17 @@
-import { JiraError, unexpected } from "./core.js";
-import type { CallOptions, JiraContext } from "./core.js";
+import * as Schema from "effect/Schema";
+import * as Predicate from "effect/Predicate";
+import * as Effect from "effect/Effect";
+import * as Result from "effect/Result";
+import {
+  currentTimestamp,
+  jiraFailures,
+  Jira,
+  type JiraRequestError,
+  JiraError,
+  unexpected,
+  type CallOptions,
+  type JiraContext,
+} from "./core.js";
 import {
   fieldIdSchema,
   issueIdSchema,
@@ -83,9 +95,13 @@ const MAX_LOCAL_FIELD_ERRORS = 40;
 const OMITTED_FIELD_ERRORS_MESSAGE =
   "Additional missing-field errors were omitted; page through current create metadata to inspect remaining required fields.";
 
+const isFieldId = Schema.is(fieldIdSchema);
+const isIssueTypeId = Schema.is(issueTypeIdSchema);
+
 function localFieldFailure(message: string, fieldErrors?: Record<string, string>): JiraError {
-  const validErrors = Object.entries(fieldErrors ?? {})
-    .filter(([fieldId, error]) => fieldIdSchema.safeParse(fieldId).success && typeof error === "string");
+  const validErrors = Object.entries(fieldErrors ?? {}).filter(
+    ([fieldId, error]) => isFieldId(fieldId) && typeof error === "string",
+  );
   const boundedErrors = Object.fromEntries(validErrors.slice(0, MAX_LOCAL_FIELD_ERRORS));
   return new JiraError({
     kind: "field_validation",
@@ -117,35 +133,34 @@ export function assertExpectedUpdated(snapshot: IssueSnapshot, expected: Updated
   }
 }
 
-export async function readIssueSnapshot(
-  context: JiraContext,
+export const readIssueSnapshot = Effect.fnUntraced(function* (
   issue: string,
   requestedFields: readonly string[],
   options: CallOptions,
-): Promise<IssueSnapshot> {
+): Effect.fn.Return<IssueSnapshot, JiraRequestError, Jira> {
+  const context = yield* Jira;
   const fieldIds = [...new Set(requestedFields)];
   const params = new URLSearchParams({ fields: [...new Set(["updated", "status", ...fieldIds])].join(",") });
   const raw = record(
-    await context.getJson(`issue/${encodeURIComponent(issue)}?${params}`, options.signal),
+    yield* context.getJson(`issue/${encodeURIComponent(issue)}?${params}`, options.signal),
     "issue snapshot",
   );
   const rawFields = record(raw.fields, "issue snapshot fields");
-  const key = issueKeySchema.safeParse(raw.key);
-  if (!key.success) throw unexpected("issue snapshot key was invalid");
-  const requestedKey = issueKeySchema.safeParse(issue);
-  if (requestedKey.success && requestedKey.data !== key.data) {
+  const key = Schema.decodeUnknownResult(issueKeySchema)(raw.key);
+  if (!Result.isSuccess(key)) throw unexpected("issue snapshot key was invalid");
+  const requestedKey = Schema.decodeUnknownResult(issueKeySchema)(issue);
+  if (Result.isSuccess(requestedKey) && requestedKey.success !== key.success) {
     throw unexpected("issue snapshot key did not match the requested issue");
   }
-  const updated = updatedSchema.safeParse(rawFields.updated);
-  if (!updated.success) throw unexpected("issue snapshot updated timestamp was invalid");
+  const updated = Schema.decodeUnknownResult(updatedSchema)(rawFields.updated);
+  if (!Result.isSuccess(updated)) throw unexpected("issue snapshot updated timestamp was invalid");
   if (!Object.hasOwn(rawFields, "status")) throw unexpected("issue snapshot status was missing");
   const rawStatus = rawFields.status;
   let status: IssueSnapshot["status"] = null;
   if (rawStatus !== null && rawStatus !== undefined) {
     const statusObject = record(rawStatus, "issue status");
-    const id = typeof statusObject.id === "string" || typeof statusObject.id === "number"
-      ? String(statusObject.id)
-      : undefined;
+    const id =
+      typeof statusObject.id === "string" || typeof statusObject.id === "number" ? String(statusObject.id) : undefined;
     const name = typeof statusObject.name === "string" ? statusObject.name : undefined;
     status = { ...(id === undefined ? {} : { id }), ...(name === undefined ? {} : { name }) };
   }
@@ -153,15 +168,15 @@ export async function readIssueSnapshot(
   for (const fieldId of fieldIds) {
     if (Object.hasOwn(rawFields, fieldId)) fields[fieldId] = rawFields[fieldId];
   }
-  const id = issueIdSchema.safeParse(typeof raw.id === "number" ? String(raw.id) : raw.id);
+  const id = Schema.decodeUnknownResult(issueIdSchema)(typeof raw.id === "number" ? String(raw.id) : raw.id);
   return {
-    key: key.data,
-    ...(id.success ? { id: id.data } : {}),
-    updated: updated.data,
+    key: key.success,
+    ...(Result.isSuccess(id) ? { id: id.success } : {}),
+    updated: updated.success,
     status,
     fields,
   };
-}
+}, jiraFailures);
 
 function boundedText(value: string, maxBytes: number): { value: string; truncated: boolean } {
   let bounded = "";
@@ -203,7 +218,9 @@ export function snapshotForMutation(snapshot: IssueSnapshot | null): MutationSna
   return {
     updated: snapshot.updated,
     status: statusSnapshot(snapshot.status),
-    fields: Object.fromEntries(Object.entries(snapshot.fields).map(([fieldId, value]) => [fieldId, boundedValue(value)])),
+    fields: Object.fromEntries(
+      Object.entries(snapshot.fields).map(([fieldId, value]) => [fieldId, boundedValue(value)]),
+    ),
   };
 }
 
@@ -221,18 +238,21 @@ export function mutationReceiptTooLarge(data: {
   const issueId = data.issueId;
   const commentId = data.comment?.id;
   const projectKey = data.reconciliation?.projectKey;
-  const guidance = data.operation === "add_comment" || data.operation === "transition_issue"
-    ? "Verify the issue and check its saved comments."
-    : data.operation === "create_issue" && issueKey === undefined
-      ? "Search the original project using the original submission details."
-      : "Verify the issue and requested fields in Jira.";
+  const guidance =
+    data.operation === "add_comment" || data.operation === "transition_issue"
+      ? "Verify the issue and check its saved comments."
+      : data.operation === "create_issue" && issueKey === undefined
+        ? "Search the original project using the original submission details."
+        : "Verify the issue and requested fields in Jira.";
   return new JiraError({
     kind: "response_too_large",
     operation: data.operation,
     outcome: data.outcome,
-    message: (data.outcome === "confirmed"
-      ? "Jira confirmed the mutation, but its receipt exceeds the MCP response limit. Do not repeat the write. "
-      : "The mutation outcome is unknown and its receipt exceeds the MCP response limit. Do not retry without reconciling. ") + guidance,
+    message:
+      (data.outcome === "confirmed"
+        ? "Jira confirmed the mutation, but its receipt exceeds the MCP response limit. Do not repeat the write. "
+        : "The mutation outcome is unknown and its receipt exceeds the MCP response limit. Do not retry without reconciling. ") +
+      guidance,
     ...(issueKey === undefined ? {} : { issueKey }),
     ...(issueId === undefined || issueId.length > 128 ? {} : { issueId }),
     ...(commentId === undefined || commentId.length > 128 ? {} : { commentId }),
@@ -258,9 +278,9 @@ export function finalizeMutation<K extends WriteToolName>(
   if (byteLength(result) > MAX_TOOL_BYTES) {
     throw mutationReceiptTooLarge(data);
   }
-  const parsed = outputSchemas[tool].safeParse(result);
-  if (!parsed.success) throw unexpected("mutation result did not match its output schema");
-  return parsed.data as ToolOutput<K>;
+  const parsed = Schema.decodeUnknownResult(outputSchemas[tool])(result);
+  if (!Result.isSuccess(parsed)) throw unexpected("mutation result did not match its output schema");
+  return parsed.success as ToolOutput<K>;
 }
 
 function isBlank(value: unknown): boolean {
@@ -283,7 +303,7 @@ function allowedIdentities(value: unknown): string[] {
 function matchesAllowedValue(value: unknown, allowed: unknown): boolean {
   const expectedIdentities = allowedIdentities(value);
   const allowedIdentityValues = allowedIdentities(allowed);
-  if (expectedIdentities.some(identity => allowedIdentityValues.includes(identity))) return true;
+  if (expectedIdentities.some((identity) => allowedIdentityValues.includes(identity))) return true;
   return JSON.stringify(value) === JSON.stringify(allowed);
 }
 
@@ -297,7 +317,7 @@ function validateAllowedValue(
   if (value === null && optionalField) return;
   if (allowedValues === undefined || allowedValues.length === 0) return;
   const values = Array.isArray(value) ? value : [value];
-  if (values.some(item => !allowedValues.some(allowed => matchesAllowedValue(item, allowed)))) {
+  if (values.some((item) => !allowedValues.some((allowed) => matchesAllowedValue(item, allowed)))) {
     errors[fieldId] = "Value is not one of the currently allowed options.";
   }
 }
@@ -311,17 +331,21 @@ type FieldMetadata = {
 
 function metadataField(value: unknown): FieldMetadata {
   const field = record(value, "field metadata");
-  const id = fieldIdSchema.safeParse(field.fieldId ?? field.id);
-  if (!id.success) throw unexpected("field metadata id was invalid");
+  const id = Schema.decodeUnknownResult(fieldIdSchema)(field.fieldId ?? field.id);
+  if (!Result.isSuccess(id)) throw unexpected("field metadata id was invalid");
   const required = field.required === true || field.required === false ? field.required : "unknown";
   const operations = Array.isArray(field.operations)
     ? field.operations.filter((item): item is string => typeof item === "string")
     : "unknown";
   const allowedValues = Array.isArray(field.allowedValues) ? field.allowedValues : "unknown";
-  return { id: id.data, required, operations, allowedValues };
+  return { id: id.success, required, operations, allowedValues };
 }
 
-function metadataPage(responseValue: unknown, expectedStartAt: number, expectedTotal?: number): {
+function metadataPage(
+  responseValue: unknown,
+  expectedStartAt: number,
+  expectedTotal?: number,
+): {
   values: unknown[];
   total: number;
   isLast?: boolean;
@@ -330,32 +354,39 @@ function metadataPage(responseValue: unknown, expectedStartAt: number, expectedT
   const startAt = response.startAt;
   const total = response.total;
   const values = response.values;
-  if (!Number.isInteger(startAt) || startAt !== expectedStartAt
-    || !Number.isInteger(total) || (total as number) < 0
-    || !Array.isArray(values)) {
+  if (
+    !Number.isInteger(startAt) ||
+    startAt !== expectedStartAt ||
+    !Number.isInteger(total) ||
+    (total as number) < 0 ||
+    !Array.isArray(values)
+  ) {
     throw unexpected("metadata paging evidence was incomplete");
   }
   const actualTotal = total as number;
   if (expectedTotal !== undefined && actualTotal !== expectedTotal) {
     throw unexpected("metadata total changed during pagination");
   }
-  if (actualTotal > MAX_METADATA_ITEMS || values.length > METADATA_PAGE_SIZE
-    || (expectedStartAt < actualTotal && values.length === 0)
-    || expectedStartAt + values.length > actualTotal) {
+  if (
+    actualTotal > MAX_METADATA_ITEMS ||
+    values.length > METADATA_PAGE_SIZE ||
+    (expectedStartAt < actualTotal && values.length === 0) ||
+    expectedStartAt + values.length > actualTotal
+  ) {
     throw unexpected("metadata paging did not make bounded progress");
   }
   const isLast = typeof response.isLast === "boolean" ? response.isLast : undefined;
-  if (isLast !== undefined && isLast !== (expectedStartAt + values.length >= actualTotal)) {
+  if (isLast !== undefined && isLast !== expectedStartAt + values.length >= actualTotal) {
     throw unexpected("metadata isLast did not match total progress");
   }
   return { values, total: actualTotal, ...(isLast === undefined ? {} : { isLast }) };
 }
 
-async function completeMetadata(
-  context: JiraContext,
+const completeMetadata = Effect.fnUntraced(function* (
   basePath: string,
   options: CallOptions,
-): Promise<unknown[]> {
+): Effect.fn.Return<unknown[], JiraRequestError, Jira> {
+  const context = yield* Jira;
   const all: unknown[] = [];
   let offset = 0;
   let total: number | undefined;
@@ -364,47 +395,36 @@ async function completeMetadata(
       startAt: String(offset),
       maxResults: String(METADATA_PAGE_SIZE),
     });
-    const page = metadataPage(
-      await context.getJson(`${basePath}?${params}`, options.signal),
-      offset,
-      total,
-    );
+    const page = metadataPage(yield* context.getJson(`${basePath}?${params}`, options.signal), offset, total);
     total ??= page.total;
     all.push(...page.values);
     offset += page.values.length;
     if (offset === total) return all;
-    if (page.values.length === 0 || (page.isLast === true)) {
+    if (page.values.length === 0 || page.isLast === true) {
       throw unexpected("metadata pages ended before the reported total");
     }
   }
   throw unexpected("metadata exceeded the bounded page limit");
-}
+}, jiraFailures);
 
-async function createFieldsMetadata(
-  context: JiraContext,
+const createFieldsMetadata = Effect.fnUntraced(function* (
   projectKey: ProjectKey,
   issueTypeId: string,
   options: CallOptions,
-): Promise<FieldMetadata[]> {
-  const types = await completeMetadata(
-    context,
-    `issue/createmeta/${encodeURIComponent(projectKey)}/issuetypes`,
-    options,
-  );
-  const typeExists = types.some(value => {
+): Effect.fn.Return<FieldMetadata[], JiraRequestError, Jira> {
+  const types = yield* completeMetadata(`issue/createmeta/${encodeURIComponent(projectKey)}/issuetypes`, options);
+  const typeExists = types.some((value) => {
     const type = record(value, "creatable issue type");
-    return issueTypeIdSchema.safeParse(typeof type.id === "number" ? String(type.id) : type.id).success
-      && String(type.id) === issueTypeId;
+    return isIssueTypeId(typeof type.id === "number" ? String(type.id) : type.id) && String(type.id) === issueTypeId;
   });
   if (!typeExists) throw localFieldFailure("The issue type is not currently creatable in this project.");
 
-  const values = await completeMetadata(
-    context,
+  const values = yield* completeMetadata(
     `issue/createmeta/${encodeURIComponent(projectKey)}/issuetypes/${encodeURIComponent(issueTypeId)}`,
     options,
   );
   return values.map(metadataField);
-}
+}, jiraFailures);
 
 function validateFields(
   values: Record<string, unknown>,
@@ -414,7 +434,7 @@ function validateFields(
   existingFields: Record<string, unknown> = {},
   suppliedComment = false,
 ): void {
-  const byId = new Map(metadata.map(field => [field.id, field]));
+  const byId = new Map(metadata.map((field) => [field.id, field]));
   const errors: Record<string, string> = {};
   for (const fieldId of Object.keys(values)) {
     if (reserved.has(fieldId)) errors[fieldId] = "This field is not writable through this tool.";
@@ -424,17 +444,19 @@ function validateFields(
       continue;
     }
     if (mode !== "create" && (field.operations === "unknown" || !field.operations.includes("set"))) {
-      errors[fieldId] = mode === "transition"
-        ? "Field is not currently settable through this transition."
-        : "Field is not currently settable.";
+      errors[fieldId] =
+        mode === "transition"
+          ? "Field is not currently settable through this transition."
+          : "Field is not currently settable.";
     }
     if (mode === "create" && Array.isArray(field.operations) && !field.operations.includes("set")) {
       errors[fieldId] = "Field is not currently settable during issue creation.";
     }
     if (values[fieldId] === null && field.required !== false) {
-      errors[fieldId] = field.required === true
-        ? "A required field cannot be cleared."
-        : "Field requirement is unknown; null clearing is not allowed.";
+      errors[fieldId] =
+        field.required === true
+          ? "A required field cannot be cleared."
+          : "Field requirement is unknown; null clearing is not allowed.";
       continue;
     }
     if (field.required === true && isBlank(values[fieldId])) {
@@ -468,9 +490,15 @@ function validateFields(
         continue;
       }
       const current = existingFields[field.id];
-      const currentIsBlank = current === null || current === undefined || current === ""
-        || (Array.isArray(current) && current.length === 0)
-        || (typeof current === "object" && current !== null && !Array.isArray(current) && Object.keys(current).length === 0);
+      const currentIsBlank =
+        current === null ||
+        current === undefined ||
+        current === "" ||
+        (Array.isArray(current) && current.length === 0) ||
+        (typeof current === "object" &&
+          current !== null &&
+          !Array.isArray(current) &&
+          Object.keys(current).length === 0);
       if (!Object.hasOwn(existingFields, field.id) || currentIsBlank) {
         errors[field.id] = "A required transition field must be supplied or already have a value on the issue.";
       }
@@ -494,12 +522,9 @@ export function validateTransitionFields(
   }
   const fields = record(rawFields, "transition fields");
   const metadata = Object.entries(fields).map(([id, value]) =>
-    metadataField({ ...record(value, "transition field"), fieldId: id }));
+    metadataField({ ...record(value, "transition field"), fieldId: id }),
+  );
   validateFields(values, metadata, RESERVED_TRANSITION_FIELDS, "transition", existingFields, suppliedComment);
-}
-
-function now(): string {
-  return new Date().toISOString();
 }
 
 function mutationUnknown(error: unknown): boolean {
@@ -509,86 +534,99 @@ function mutationUnknown(error: unknown): boolean {
 function issueIdentity(value: unknown): { key?: IssueKey; id?: string } {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return {};
   const receipt = value as Record<string, unknown>;
-  const key = issueKeySchema.safeParse(receipt.key);
-  const id = issueIdSchema.safeParse(typeof receipt.id === "number" ? String(receipt.id) : receipt.id);
+  const key = Schema.decodeUnknownResult(issueKeySchema)(receipt.key);
+  const id = Schema.decodeUnknownResult(issueIdSchema)(
+    typeof receipt.id === "number" ? String(receipt.id) : receipt.id,
+  );
   return {
-    ...(key.success ? { key: key.data } : {}),
-    ...(id.success ? { id: id.data } : {}),
+    ...(Result.isSuccess(key) ? { key: key.success } : {}),
+    ...(Result.isSuccess(id) ? { id: id.success } : {}),
   };
 }
 
 function requestedValueMatches(expected: unknown, observed: unknown): boolean {
   const sameIdentifier = (left: unknown, right: unknown): boolean =>
-    (typeof left === "string" || typeof left === "number")
-    && (typeof right === "string" || typeof right === "number")
-    && String(left) === String(right);
+    (typeof left === "string" || typeof left === "number") &&
+    (typeof right === "string" || typeof right === "number") &&
+    String(left) === String(right);
   if (expected === observed) return true;
   if (typeof expected === "number" && typeof observed === "number") return expected === observed;
   if (Array.isArray(expected)) {
-    return Array.isArray(observed)
-      && expected.length === observed.length
-      && expected.every((value, index) => requestedValueMatches(value, observed[index]));
+    return (
+      Array.isArray(observed) &&
+      expected.length === observed.length &&
+      expected.every((value, index) => requestedValueMatches(value, observed[index]))
+    );
   }
   if (typeof expected === "object" && expected !== null && !Array.isArray(expected)) {
     const expectedRecord = expected as Record<string, unknown>;
     if (Object.keys(expectedRecord).length === 1 && Object.hasOwn(expectedRecord, "id")) {
-      const observedId = typeof observed === "object" && observed !== null && !Array.isArray(observed)
-        ? (observed as Record<string, unknown>).id
-        : observed;
+      const observedId =
+        typeof observed === "object" && observed !== null && !Array.isArray(observed)
+          ? (observed as Record<string, unknown>).id
+          : observed;
       return sameIdentifier(expectedRecord.id, observedId);
     }
     if (typeof observed !== "object" || observed === null || Array.isArray(observed)) return false;
     const observedRecord = observed as Record<string, unknown>;
     const keys = Object.keys(expectedRecord);
-    return keys.every(key => Object.hasOwn(observedRecord, key)
-      && requestedValueMatches(expectedRecord[key], observedRecord[key]));
+    return keys.every(
+      (key) => Object.hasOwn(observedRecord, key) && requestedValueMatches(expectedRecord[key], observedRecord[key]),
+    );
   }
-  if ((typeof expected === "string" || typeof expected === "number")
-    && typeof observed === "object" && observed !== null && !Array.isArray(observed)) {
+  if (
+    (typeof expected === "string" || typeof expected === "number") &&
+    typeof observed === "object" &&
+    observed !== null &&
+    !Array.isArray(observed)
+  ) {
     return sameIdentifier(expected, (observed as Record<string, unknown>).id);
   }
   return false;
 }
 
 export function fieldsMatch(requested: Record<string, unknown>, observed: Record<string, unknown>): boolean {
-  return Object.entries(requested).every(([fieldId, value]) =>
-    Object.hasOwn(observed, fieldId) && requestedValueMatches(value, observed[fieldId]));
+  return Object.entries(requested).every(
+    ([fieldId, value]) => Object.hasOwn(observed, fieldId) && requestedValueMatches(value, observed[fieldId]),
+  );
 }
 
-function unknownMutation(
+const unknownMutation = Effect.fnUntraced(function* (
   data: Omit<MutationData, "outcome" | "finishedAt" | "message" | "reconciliation"> & {
     message: string;
     reconciliation?: NonNullable<MutationData["reconciliation"]>;
   },
-): MutationData {
+): Effect.fn.Return<MutationData> {
   return {
     ...data,
     outcome: "unknown",
-    finishedAt: now(),
+    finishedAt: yield* currentTimestamp,
     message: data.message,
     ...(data.reconciliation === undefined ? {} : { reconciliation: data.reconciliation }),
   };
-}
+});
 
-export async function createIssue(
-  context: JiraContext,
+export const createIssue = Effect.fnUntraced(function* (
   input: ToolInput<"jira_create_issue">,
   options: CallOptions,
-): Promise<ToolOutput<"jira_create_issue">> {
+): Effect.fn.Return<ToolOutput<"jira_create_issue">, JiraRequestError, Jira> {
+  const context = yield* Jira;
   requireWrites(context);
-  const startedAt = now();
-  const metadata = await createFieldsMetadata(context, input.projectKey, input.issueTypeId, options);
+  const startedAt = yield* currentTimestamp;
+  const metadata = yield* createFieldsMetadata(input.projectKey, input.issueTypeId, options);
   validateFields(input.fields, metadata, RESERVED_CREATE_FIELDS, "create");
   let resolvedAssignee: string | null | undefined;
   if (Object.hasOwn(input.fields, "assignee")) {
     const requestedAssignee = input.fields["assignee" as FieldId];
     if (requestedAssignee === null) {
       resolvedAssignee = null;
-    } else if (typeof requestedAssignee === "object" && requestedAssignee !== null
-      && !Array.isArray(requestedAssignee) && Object.keys(requestedAssignee).length === 1
-      && typeof requestedAssignee.name === "string") {
-      resolvedAssignee = await resolveUser(context, requestedAssignee.name, options);
-      await assertAssignableToProject(context, input.projectKey, resolvedAssignee, options);
+    } else if (
+      Predicate.isObject(requestedAssignee) &&
+      Object.keys(requestedAssignee).length === 1 &&
+      typeof requestedAssignee.name === "string"
+    ) {
+      resolvedAssignee = yield* resolveUser(requestedAssignee.name, options);
+      yield* assertAssignableToProject(input.projectKey, resolvedAssignee, options);
     } else {
       throw localFieldFailure("Assignee must be null or an object containing a native Jira username.", {
         assignee: "Supply { name } or null.",
@@ -597,9 +635,11 @@ export async function createIssue(
   }
   const createFields = {
     ...input.fields,
-    ...(resolvedAssignee === undefined ? {} : {
-      assignee: resolvedAssignee === null ? null : { name: resolvedAssignee },
-    }),
+    ...(resolvedAssignee === undefined
+      ? {}
+      : {
+          assignee: resolvedAssignee === null ? null : { name: resolvedAssignee },
+        }),
   };
   const body = {
     fields: {
@@ -609,12 +649,10 @@ export async function createIssue(
     },
   };
 
-  let receipt: unknown;
-  try {
-    receipt = await context.sendJson("POST", "issue", body, options.signal);
-  } catch (error) {
-    if (!mutationUnknown(error)) throw error;
-    const data = unknownMutation({
+  const write = yield* Effect.result(context.sendJson("POST", "issue", body, options.signal));
+  if (Result.isFailure(write)) {
+    if (!mutationUnknown(write.failure)) return yield* Effect.fail(write.failure);
+    const data = yield* unknownMutation({
       operation: "create_issue",
       jiraUrl: context.baseUrl.toString(),
       changedFields: Object.keys(input.fields) as FieldId[],
@@ -627,80 +665,86 @@ export async function createIssue(
     return finalizeMutation(context, "jira_create_issue", data);
   }
 
-  const identity = issueIdentity(receipt);
+  const identity = issueIdentity(write.success);
   let after: IssueSnapshot | null = null;
   if (identity.key !== undefined || identity.id !== undefined) {
-    try {
-      after = await readIssueSnapshot(context, identity.key ?? identity.id!, Object.keys(input.fields), options);
-    } catch {
-      after = null;
-    }
+    after = yield* Effect.catchCause(
+      readIssueSnapshot(identity.key ?? identity.id!, Object.keys(input.fields), options),
+      () => Effect.succeed(null),
+    );
   }
   const savedKey = identity.key ?? after?.key;
   const savedId = identity.id ?? after?.id;
-  const confirmed = savedKey !== undefined && savedId !== undefined && after !== null
-    && (identity.key === undefined || identity.key === after.key)
-    && (identity.id === undefined || identity.id === after.id)
-    && fieldsMatch(input.fields, after.fields);
+  const confirmed =
+    savedKey !== undefined &&
+    savedId !== undefined &&
+    after !== null &&
+    (identity.key === undefined || identity.key === after.key) &&
+    (identity.id === undefined || identity.id === after.id) &&
+    fieldsMatch(input.fields, after.fields);
   const data: MutationData = confirmed
     ? {
-      operation: "create_issue",
-      outcome: "confirmed",
-      jiraUrl: context.baseUrl.toString(),
-      issueKey: savedKey,
-      issueId: savedId,
-      browseUrl: issueBrowseUrl(context, savedKey),
-      changedFields: Object.keys(input.fields) as FieldId[],
-      before: null,
-      after: snapshotForMutation(after),
-      startedAt,
-      finishedAt: now(),
-    }
-    : unknownMutation({
-      operation: "create_issue",
-      jiraUrl: context.baseUrl.toString(),
-      ...(savedKey === undefined ? {} : { issueKey: savedKey }),
-      ...(savedId === undefined ? {} : { issueId: savedId }),
-      ...(savedKey === undefined ? {} : { browseUrl: issueBrowseUrl(context, savedKey) }),
-      changedFields: Object.keys(input.fields) as FieldId[],
-      before: null,
-      after: snapshotForMutation(after),
-      startedAt,
-      message: "Jira accepted the create request, but the saved issue could not be fully confirmed. Reconcile before retrying.",
-      reconciliation: {
-        action: "read_issue",
+        operation: "create_issue",
+        outcome: "confirmed",
+        jiraUrl: context.baseUrl.toString(),
+        issueKey: savedKey,
+        issueId: savedId,
+        browseUrl: issueBrowseUrl(context, savedKey),
+        changedFields: Object.keys(input.fields) as FieldId[],
+        before: null,
+        after: snapshotForMutation(after),
+        startedAt,
+        finishedAt: yield* currentTimestamp,
+      }
+    : yield* unknownMutation({
+        operation: "create_issue",
+        jiraUrl: context.baseUrl.toString(),
         ...(savedKey === undefined ? {} : { issueKey: savedKey }),
         ...(savedId === undefined ? {} : { issueId: savedId }),
-        ...(savedKey === undefined && savedId === undefined ? { projectKey: input.projectKey } : {}),
-      },
-    });
+        ...(savedKey === undefined ? {} : { browseUrl: issueBrowseUrl(context, savedKey) }),
+        changedFields: Object.keys(input.fields) as FieldId[],
+        before: null,
+        after: snapshotForMutation(after),
+        startedAt,
+        message:
+          "Jira accepted the create request, but the saved issue could not be fully confirmed. Reconcile before retrying.",
+        reconciliation: {
+          action: "read_issue",
+          ...(savedKey === undefined ? {} : { issueKey: savedKey }),
+          ...(savedId === undefined ? {} : { issueId: savedId }),
+          ...(savedKey === undefined && savedId === undefined ? { projectKey: input.projectKey } : {}),
+        },
+      });
   return finalizeMutation(context, "jira_create_issue", data);
-}
+}, jiraFailures);
 
-export async function updateIssue(
-  context: JiraContext,
+export const updateIssue = Effect.fnUntraced(function* (
   input: ToolInput<"jira_update_issue">,
   options: CallOptions,
-): Promise<ToolOutput<"jira_update_issue">> {
+): Effect.fn.Return<ToolOutput<"jira_update_issue">, JiraRequestError, Jira> {
+  const context = yield* Jira;
   requireWrites(context);
-  const startedAt = now();
+  const startedAt = yield* currentTimestamp;
   const editmeta = record(
-    await context.getJson(`issue/${encodeURIComponent(input.issueKey)}/editmeta`, options.signal),
+    yield* context.getJson(`issue/${encodeURIComponent(input.issueKey)}/editmeta`, options.signal),
     "edit metadata",
   );
   const fieldsObject = record(editmeta.fields, "editable fields");
-  const metadata = Object.entries(fieldsObject).map(([id, value]) => metadataField({ ...record(value, "editable field"), fieldId: id }));
+  const metadata = Object.entries(fieldsObject).map(([id, value]) =>
+    metadataField({ ...record(value, "editable field"), fieldId: id }),
+  );
   validateFields(input.fields, metadata, RESERVED_UPDATE_FIELDS, "update");
 
-  const before = await readIssueSnapshot(context, input.issueKey, Object.keys(input.fields), options);
+  const before = yield* readIssueSnapshot(input.issueKey, Object.keys(input.fields), options);
   assertExpectedUpdated(before, input.expectedUpdated);
   const issueId = before.id;
-  try {
-    await context.sendJson("PUT", `issue/${encodeURIComponent(input.issueKey)}`, { fields: input.fields }, options.signal);
-  } catch (error) {
-    if (!mutationUnknown(error)) throw error;
-    const after = await readAfterMutation(context, input.issueKey, Object.keys(input.fields), options);
-    const data = unknownMutation({
+  const write = yield* Effect.result(
+    context.sendJson("PUT", `issue/${encodeURIComponent(input.issueKey)}`, { fields: input.fields }, options.signal),
+  );
+  if (Result.isFailure(write)) {
+    if (!mutationUnknown(write.failure)) return yield* Effect.fail(write.failure);
+    const after = yield* readAfterMutation(input.issueKey, Object.keys(input.fields), options);
+    const data = yield* unknownMutation({
       operation: "update_issue",
       jiraUrl: context.baseUrl.toString(),
       issueKey: input.issueKey,
@@ -717,11 +761,12 @@ export async function updateIssue(
     return finalizeMutation(context, "jira_update_issue", data);
   }
 
-  const after = await readAfterMutation(context, input.issueKey, Object.keys(input.fields), options);
-  const matches = after !== null
-    && after.key === input.issueKey
-    && (issueId === undefined || after.id === issueId)
-    && fieldsMatch(input.fields, after.fields);
+  const after = yield* readAfterMutation(input.issueKey, Object.keys(input.fields), options);
+  const matches =
+    after !== null &&
+    after.key === input.issueKey &&
+    (issueId === undefined || after.id === issueId) &&
+    fieldsMatch(input.fields, after.fields);
   const data: MutationData = {
     operation: "update_issue",
     outcome: matches ? "confirmed" : "unknown",
@@ -733,145 +778,142 @@ export async function updateIssue(
     before: snapshotForMutation(before),
     after: snapshotForMutation(after),
     startedAt,
-    finishedAt: now(),
+    finishedAt: yield* currentTimestamp,
     concurrency: "preflight_only",
-    ...(matches ? {} : {
-      message: "Jira accepted the update, but requested values could not be confirmed. Reconcile before retrying.",
-      reconciliation: { action: "read_issue" as const, issueKey: input.issueKey },
-    }),
+    ...(matches
+      ? {}
+      : {
+          message: "Jira accepted the update, but requested values could not be confirmed. Reconcile before retrying.",
+          reconciliation: { action: "read_issue" as const, issueKey: input.issueKey },
+        }),
   };
   return finalizeMutation(context, "jira_update_issue", data);
-}
+}, jiraFailures);
 
-async function readAfterMutation(
-  context: JiraContext,
+const readAfterMutation = Effect.fnUntraced(function* (
   issueKey: IssueKey,
   fields: readonly string[],
   options: CallOptions,
-): Promise<IssueSnapshot | null> {
-  try {
-    return await readIssueSnapshot(context, issueKey, fields, options);
-  } catch {
-    return null;
-  }
-}
+): Effect.fn.Return<IssueSnapshot | null, JiraRequestError, Jira> {
+  return yield* Effect.catchCause(readIssueSnapshot(issueKey, fields, options), () => Effect.succeed(null));
+}, jiraFailures);
 
-export async function resolveUser(
-  context: JiraContext,
+export const resolveUser = Effect.fnUntraced(function* (
   name: string,
   options: CallOptions,
-): Promise<string> {
-  const parsedName = userNameSchema.safeParse(name);
-  if (!parsedName.success) throw localFieldFailure("The Jira username is not a valid user identity.");
-  const userParams = new URLSearchParams({ username: parsedName.data });
-  let user: Record<string, unknown>;
-  try {
-    user = record(await context.getJson(`user?${userParams}`, options.signal), "assignee identity");
-  } catch (error) {
-    if (error instanceof JiraError && error.failure.kind === "not_found_or_hidden") {
-      throw localFieldFailure("The requested Jira user identity did not resolve to an active user.");
-    }
-    throw error;
-  }
-  if (user.name !== parsedName.data || user.active !== true) {
+): Effect.fn.Return<string, JiraRequestError, Jira> {
+  const context = yield* Jira;
+  const parsedName = Schema.decodeUnknownResult(userNameSchema)(name);
+  if (!Result.isSuccess(parsedName)) throw localFieldFailure("The Jira username is not a valid user identity.");
+  const userParams = new URLSearchParams({ username: parsedName.success });
+  const response = yield* Effect.mapError(context.getJson(`user?${userParams}`, options.signal), (error) =>
+    error instanceof JiraError && error.failure.kind === "not_found_or_hidden"
+      ? localFieldFailure("The requested Jira user identity did not resolve to an active user.")
+      : error,
+  );
+  const user = record(response, "assignee identity");
+  if (user.name !== parsedName.success || user.active !== true) {
     throw localFieldFailure("The requested Jira user identity is not active or did not resolve exactly.");
   }
-  return parsedName.data;
-}
+  return parsedName.success;
+}, jiraFailures);
 
 function containsExactActiveUser(response: unknown, name: string): boolean {
   if (!Array.isArray(response)) throw unexpected("assignable user search was not an array");
-  return response.some(value => {
+  return response.some((value) => {
     if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
     const candidate = value as Record<string, unknown>;
     return candidate.name === name && candidate.active === true;
   });
 }
 
-async function assertAssignableToIssue(
-  context: JiraContext,
+const assertAssignableToIssue = Effect.fnUntraced(function* (
   issueKey: IssueKey,
   name: string,
   options: CallOptions,
-): Promise<void> {
+): Effect.fn.Return<void, JiraRequestError, Jira> {
+  const context = yield* Jira;
   const assignableParams = new URLSearchParams({
     issueKey,
     username: name,
     maxResults: "100",
   });
-  const response = await context.getJson(`user/assignable/search?${assignableParams}`, options.signal);
+  const response = yield* context.getJson(`user/assignable/search?${assignableParams}`, options.signal);
   if (!containsExactActiveUser(response, name)) {
     throw localFieldFailure("The requested Jira user is not assignable to this issue.", {
       assignee: "The exact active user was not returned by the issue-scoped assignability search.",
     });
   }
-}
+}, jiraFailures);
 
-async function assertAssignableToProject(
-  context: JiraContext,
+const assertAssignableToProject = Effect.fnUntraced(function* (
   projectKey: ProjectKey,
   name: string,
   options: CallOptions,
-): Promise<void> {
+): Effect.fn.Return<void, JiraRequestError, Jira> {
+  const context = yield* Jira;
   const assignableParams = new URLSearchParams({
     project: projectKey,
     username: name,
     maxResults: "100",
   });
-  const response = await context.getJson(`user/assignable/search?${assignableParams}`, options.signal);
+  const response = yield* context.getJson(`user/assignable/search?${assignableParams}`, options.signal);
   if (!containsExactActiveUser(response, name)) {
     throw localFieldFailure("The requested Jira user is not assignable to this project.", {
       assignee: "The exact active user was not returned by the project-scoped assignability search.",
     });
   }
-}
+}, jiraFailures);
 
-export async function assignIssue(
-  context: JiraContext,
+export const assignIssue = Effect.fnUntraced(function* (
   input: ToolInput<"jira_assign_issue">,
   options: CallOptions,
-): Promise<ToolOutput<"jira_assign_issue">> {
+): Effect.fn.Return<ToolOutput<"jira_assign_issue">, JiraRequestError, Jira> {
+  const context = yield* Jira;
   requireWrites(context);
-  const startedAt = now();
-  const assignee = input.assignee === null
-    ? null
-    : await resolveUser(context, input.assignee.name, options);
-  if (assignee !== null) await assertAssignableToIssue(context, input.issueKey, assignee, options);
-  const before = await readIssueSnapshot(context, input.issueKey, ["assignee"], options);
+  const startedAt = yield* currentTimestamp;
+  const assignee = input.assignee === null ? null : yield* resolveUser(input.assignee.name, options);
+  if (assignee !== null) yield* assertAssignableToIssue(input.issueKey, assignee, options);
+  const before = yield* readIssueSnapshot(input.issueKey, ["assignee"], options);
   assertExpectedUpdated(before, input.expectedUpdated);
   const issueId = before.id;
-  try {
-    await context.sendJson(
+  const write = yield* Effect.result(
+    context.sendJson(
       "PUT",
       `issue/${encodeURIComponent(input.issueKey)}/assignee`,
       assignee === null ? { name: null } : { name: assignee },
       options.signal,
+    ),
+  );
+  if (Result.isFailure(write)) {
+    if (!mutationUnknown(write.failure)) return yield* Effect.fail(write.failure);
+    const after = yield* readAfterMutation(input.issueKey, ["assignee"], options);
+    return finalizeMutation(
+      context,
+      "jira_assign_issue",
+      yield* unknownMutation({
+        operation: "assign_issue",
+        jiraUrl: context.baseUrl.toString(),
+        issueKey: input.issueKey,
+        ...(issueId === undefined ? {} : { issueId }),
+        browseUrl: issueBrowseUrl(context, input.issueKey),
+        changedFields: [Schema.decodeUnknownSync(fieldIdSchema)("assignee")],
+        before: snapshotForMutation(before),
+        after: snapshotForMutation(after),
+        startedAt,
+        concurrency: "preflight_only",
+        message: "The assignment outcome is unknown. Reconcile the current assignee before retrying.",
+        reconciliation: { action: "read_issue", issueKey: input.issueKey },
+      }),
     );
-  } catch (error) {
-    if (!mutationUnknown(error)) throw error;
-    const after = await readAfterMutation(context, input.issueKey, ["assignee"], options);
-    return finalizeMutation(context, "jira_assign_issue", unknownMutation({
-      operation: "assign_issue",
-      jiraUrl: context.baseUrl.toString(),
-      issueKey: input.issueKey,
-      ...(issueId === undefined ? {} : { issueId }),
-      browseUrl: issueBrowseUrl(context, input.issueKey),
-      changedFields: [fieldIdSchema.parse("assignee")],
-      before: snapshotForMutation(before),
-      after: snapshotForMutation(after),
-      startedAt,
-      concurrency: "preflight_only",
-      message: "The assignment outcome is unknown. Reconcile the current assignee before retrying.",
-      reconciliation: { action: "read_issue", issueKey: input.issueKey },
-    }));
   }
 
-  const after = await readAfterMutation(context, input.issueKey, ["assignee"], options);
-  const matches = after !== null && requestedValueMatches(
-    assignee === null ? null : { name: assignee },
-    after.fields.assignee,
-  ) && after.key === input.issueKey
-    && (issueId === undefined || after.id === issueId);
+  const after = yield* readAfterMutation(input.issueKey, ["assignee"], options);
+  const matches =
+    after !== null &&
+    requestedValueMatches(assignee === null ? null : { name: assignee }, after.fields.assignee) &&
+    after.key === input.issueKey &&
+    (issueId === undefined || after.id === issueId);
   const data: MutationData = {
     operation: "assign_issue",
     outcome: matches ? "confirmed" : "unknown",
@@ -879,16 +921,19 @@ export async function assignIssue(
     issueKey: input.issueKey,
     ...(issueId === undefined ? {} : { issueId }),
     browseUrl: issueBrowseUrl(context, input.issueKey),
-    changedFields: [fieldIdSchema.parse("assignee")],
+    changedFields: [Schema.decodeUnknownSync(fieldIdSchema)("assignee")],
     before: snapshotForMutation(before),
     after: snapshotForMutation(after),
     startedAt,
-    finishedAt: now(),
+    finishedAt: yield* currentTimestamp,
     concurrency: "preflight_only",
-    ...(matches ? {} : {
-      message: "Jira accepted the assignment, but the saved assignee could not be confirmed. Reconcile before retrying.",
-      reconciliation: { action: "read_issue" as const, issueKey: input.issueKey },
-    }),
+    ...(matches
+      ? {}
+      : {
+          message:
+            "Jira accepted the assignment, but the saved assignee could not be confirmed. Reconcile before retrying.",
+          reconciliation: { action: "read_issue" as const, issueKey: input.issueKey },
+        }),
   };
   return finalizeMutation(context, "jira_assign_issue", data);
-}
+}, jiraFailures);

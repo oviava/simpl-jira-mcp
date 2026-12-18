@@ -1,5 +1,16 @@
-import { JiraError, unexpected } from "./core.js";
-import type { CallOptions, JiraContext } from "./core.js";
+import * as Schema from "effect/Schema";
+import * as Effect from "effect/Effect";
+import * as Result from "effect/Result";
+import {
+  currentTimestamp,
+  jiraFailures,
+  Jira,
+  type JiraRequestError,
+  JiraError,
+  unexpected,
+  type CallOptions,
+  type JiraContext,
+} from "./core.js";
 import {
   commentIdSchema,
   fieldIdSchema,
@@ -35,10 +46,6 @@ type CommentEvidence = {
   items: Array<{ id: string; body: string }>;
 };
 
-function now(): string {
-  return new Date().toISOString();
-}
-
 function isUnknownOutcome(error: unknown): boolean {
   return error instanceof JiraError && error.failure.kind === "unknown_outcome";
 }
@@ -47,15 +54,15 @@ function localCommentFailure(message: string): JiraError {
   return new JiraError({ kind: "invalid_input", message });
 }
 
-async function nativeCommentBody(
-  context: JiraContext,
+const nativeCommentBody = Effect.fnUntraced(function* (
   comment: { body: string; mentions?: Array<{ name: string }> | undefined },
   options: CallOptions,
-): Promise<string> {
+): Effect.fn.Return<string, JiraRequestError, Jira> {
   const mentions: string[] = [];
   for (const mention of comment.mentions ?? []) {
-    const name = await resolveUser(context, mention.name, options);
-    if (/[\[\]\r\n\x00-\x1f\x7f]/u.test(name) || name.includes("\\")) {
+    const name = yield* resolveUser(mention.name, options);
+    // oxlint-disable-next-line eslint/no-control-regex -- Reject literal control characters in wiki mentions.
+    if (/[[\]\r\n\x00-\x1f\x7f]/u.test(name) || name.includes("\\")) {
       throw localCommentFailure("A resolved Jira username cannot be represented safely as a wiki mention.");
     }
     mentions.push(`[~${name}]`);
@@ -65,7 +72,7 @@ async function nativeCommentBody(
     throw localCommentFailure("The combined comment body and mentions must not exceed 8 KiB in UTF-8.");
   }
   return body;
-}
+}, jiraFailures);
 
 function commentUrl(context: JiraContext, issueKey: IssueKey, commentId: string): string {
   const url = new URL(issueBrowseUrl(context, issueKey));
@@ -75,8 +82,8 @@ function commentUrl(context: JiraContext, issueKey: IssueKey, commentId: string)
 }
 
 function commentId(value: unknown): string | undefined {
-  const parsed = commentIdSchema.safeParse(typeof value === "number" ? String(value) : value);
-  return parsed.success ? parsed.data : undefined;
+  const parsed = Schema.decodeUnknownResult(commentIdSchema)(typeof value === "number" ? String(value) : value);
+  return Result.isSuccess(parsed) ? parsed.success : undefined;
 }
 
 function stringReceipt(value: unknown, maximum: number): string | undefined {
@@ -98,44 +105,35 @@ function commentReceipt(
   };
 }
 
-function receivedComment(
-  context: JiraContext,
-  issueKey: IssueKey,
-  response: unknown,
-): CommentReceipt | undefined {
+function receivedComment(context: JiraContext, issueKey: IssueKey, response: unknown): CommentReceipt | undefined {
   if (typeof response !== "object" || response === null || Array.isArray(response)) return undefined;
   const value = response as Record<string, unknown>;
   const id = commentId(value.id);
   return id === undefined ? undefined : commentReceipt(context, issueKey, id, value);
 }
 
-async function readSavedComment(
-  context: JiraContext,
+const readSavedComment = Effect.fnUntraced(function* (
   issueKey: IssueKey,
   id: string,
   options: CallOptions,
-): Promise<Record<string, unknown>> {
+): Effect.fn.Return<Record<string, unknown>, JiraRequestError, Jira> {
+  const context = yield* Jira;
   const value = record(
-    await context.getJson(`issue/${encodeURIComponent(issueKey)}/comment/${encodeURIComponent(id)}`, options.signal),
+    yield* context.getJson(`issue/${encodeURIComponent(issueKey)}/comment/${encodeURIComponent(id)}`, options.signal),
     "saved comment",
   );
   if (commentId(value.id) !== id) throw unexpected("saved comment id did not match the requested comment");
   if (typeof value.body !== "string") throw unexpected("saved comment body was not native Jira text");
   return value;
-}
+}, jiraFailures);
 
-async function readAfter(
-  context: JiraContext,
+const readAfter = Effect.fnUntraced(function* (
   issueKey: IssueKey,
   fields: readonly string[],
   options: CallOptions,
-): Promise<IssueSnapshot | null> {
-  try {
-    return await readIssueSnapshot(context, issueKey, fields, options);
-  } catch {
-    return null;
-  }
-}
+): Effect.fn.Return<IssueSnapshot | null, JiraRequestError, Jira> {
+  return yield* Effect.catchCause(readIssueSnapshot(issueKey, fields, options), () => Effect.succeed(null));
+}, jiraFailures);
 
 function transitionSnapshotForResult(
   snapshot: IssueSnapshot | null,
@@ -144,17 +142,19 @@ function transitionSnapshotForResult(
   if (snapshot === null) return null;
   return snapshotForMutation({
     ...snapshot,
-    fields: Object.fromEntries(changedFields
-      .filter(fieldId => Object.hasOwn(snapshot.fields, fieldId))
-      .map(fieldId => [fieldId, snapshot.fields[fieldId]])),
+    fields: Object.fromEntries(
+      changedFields
+        .filter((fieldId) => Object.hasOwn(snapshot.fields, fieldId))
+        .map((fieldId) => [fieldId, snapshot.fields[fieldId]]),
+    ),
   });
 }
 
-async function readCommentEvidence(
-  context: JiraContext,
+const readCommentEvidence = Effect.fnUntraced(function* (
   issueKey: IssueKey,
   options: CallOptions,
-): Promise<CommentEvidence> {
+): Effect.fn.Return<CommentEvidence, JiraRequestError, Jira> {
+  const context = yield* Jira;
   const items: CommentEvidence["items"] = [];
   let offset = 0;
   let expectedTotal: number | undefined;
@@ -164,23 +164,27 @@ async function readCommentEvidence(
       maxResults: String(COMMENT_SCAN_PAGE_SIZE),
     });
     const response = record(
-      await context.getJson(`issue/${encodeURIComponent(issueKey)}/comment?${params}`, options.signal),
+      yield* context.getJson(`issue/${encodeURIComponent(issueKey)}/comment?${params}`, options.signal),
       "comment evidence page",
     );
-    if (!Array.isArray(response.comments)
-      || !Number.isSafeInteger(response.startAt)
-      || response.startAt !== offset
-      || !Number.isSafeInteger(response.total)
-      || (response.total as number) < 0
-      || response.comments.length > COMMENT_SCAN_PAGE_SIZE) {
+    if (
+      !Array.isArray(response.comments) ||
+      !Number.isSafeInteger(response.startAt) ||
+      response.startAt !== offset ||
+      !Number.isSafeInteger(response.total) ||
+      (response.total as number) < 0 ||
+      response.comments.length > COMMENT_SCAN_PAGE_SIZE
+    ) {
       return { complete: false, items };
     }
     const total = response.total as number;
     if (expectedTotal !== undefined && expectedTotal !== total) return { complete: false, items };
     expectedTotal = total;
-    if (total > MAX_COMMENT_SCAN_PAGES * COMMENT_SCAN_PAGE_SIZE
-      || offset + response.comments.length > total
-      || (offset < total && response.comments.length === 0)) {
+    if (
+      total > MAX_COMMENT_SCAN_PAGES * COMMENT_SCAN_PAGE_SIZE ||
+      offset + response.comments.length > total ||
+      (offset < total && response.comments.length === 0)
+    ) {
       return { complete: false, total, items };
     }
     for (const item of response.comments) {
@@ -189,8 +193,7 @@ async function readCommentEvidence(
       }
       const comment = item as Record<string, unknown>;
       const id = commentId(comment.id);
-      if (id === undefined || typeof comment.body !== "string"
-        || byteLength(comment.body) > MAX_COMMENT_BYTES) {
+      if (id === undefined || typeof comment.body !== "string" || byteLength(comment.body) > MAX_COMMENT_BYTES) {
         return { complete: false, total, items };
       }
       items.push({ id, body: comment.body });
@@ -199,9 +202,11 @@ async function readCommentEvidence(
     if (offset === total) return { complete: true, total, items };
   }
   return { complete: false, ...(expectedTotal === undefined ? {} : { total: expectedTotal }), items };
-}
+}, jiraFailures);
 
-function transitionUnavailable(message = "The selected transition is not currently available for this issue."): JiraError {
+function transitionUnavailable(
+  message = "The selected transition is not currently available for this issue.",
+): JiraError {
   return new JiraError({ kind: "transition_unavailable", message });
 }
 
@@ -211,28 +216,28 @@ type SelectedTransition = {
   fields: Record<string, unknown>;
 };
 
-async function getSelectedTransition(
-  context: JiraContext,
+const getSelectedTransition = Effect.fnUntraced(function* (
   issueKey: IssueKey,
   selectedId: string,
   options: CallOptions,
-): Promise<SelectedTransition> {
+): Effect.fn.Return<SelectedTransition, JiraRequestError, Jira> {
+  const context = yield* Jira;
   const params = new URLSearchParams({ expand: "transitions.fields" });
   const response = record(
-    await context.getJson(`issue/${encodeURIComponent(issueKey)}/transitions?${params}`, options.signal),
+    yield* context.getJson(`issue/${encodeURIComponent(issueKey)}/transitions?${params}`, options.signal),
     "issue transitions",
   );
   if (!Array.isArray(response.transitions) || response.transitions.length > MAX_TRANSITIONS) {
     throw unexpected("issue transitions were missing or exceeded the bounded limit");
   }
-  const selected = response.transitions.filter(value => {
+  const selected = response.transitions.filter((value) => {
     if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-    const id = transitionIdSchema.safeParse(
+    const id = Schema.decodeUnknownResult(transitionIdSchema)(
       typeof (value as Record<string, unknown>).id === "number"
         ? String((value as Record<string, unknown>).id)
         : (value as Record<string, unknown>).id,
     );
-    return id.success && id.data === selectedId;
+    return Result.isSuccess(id) && id.success === selectedId;
   });
   if (selected.length !== 1) throw transitionUnavailable();
   const transition = record(selected[0], "selected transition");
@@ -260,29 +265,24 @@ async function getSelectedTransition(
     },
     fields,
   };
-}
+}, jiraFailures);
 
-export async function addComment(
-  context: JiraContext,
+export const addComment = Effect.fnUntraced(function* (
   input: ToolInput<"jira_add_comment">,
   options: CallOptions,
-): Promise<ToolOutput<"jira_add_comment">> {
+): Effect.fn.Return<ToolOutput<"jira_add_comment">, JiraRequestError, Jira> {
+  const context = yield* Jira;
   requireWrites(context);
-  const startedAt = now();
-  const body = await nativeCommentBody(context, input, options);
-  const before = await readIssueSnapshot(context, input.issueKey, [], options);
+  const startedAt = yield* currentTimestamp;
+  const body = yield* nativeCommentBody(input, options);
+  const before = yield* readIssueSnapshot(input.issueKey, [], options);
 
-  let response: unknown;
-  try {
-    response = await context.sendJson(
-      "POST",
-      `issue/${encodeURIComponent(input.issueKey)}/comment`,
-      { body },
-      options.signal,
-    );
-  } catch (error) {
-    if (!isUnknownOutcome(error)) throw error;
-    const after = await readAfter(context, input.issueKey, [], options);
+  const write = yield* Effect.result(
+    context.sendJson("POST", `issue/${encodeURIComponent(input.issueKey)}/comment`, { body }, options.signal),
+  );
+  if (Result.isFailure(write)) {
+    if (!isUnknownOutcome(write.failure)) return yield* Effect.fail(write.failure);
+    const after = yield* readAfter(input.issueKey, [], options);
     const data: MutationData = {
       operation: "add_comment",
       outcome: "unknown",
@@ -290,27 +290,25 @@ export async function addComment(
       issueKey: input.issueKey,
       ...(before.id === undefined ? {} : { issueId: before.id }),
       browseUrl: issueBrowseUrl(context, input.issueKey),
-      changedFields: [fieldIdSchema.parse("comment")],
+      changedFields: [Schema.decodeUnknownSync(fieldIdSchema)("comment")],
       before: snapshotForMutation(before),
       after: snapshotForMutation(after),
       startedAt,
-      finishedAt: now(),
+      finishedAt: yield* currentTimestamp,
       message: "The comment may have been saved. Reconcile the issue comments before retrying; no retry was sent.",
       reconciliation: { action: "list_comments", issueKey: input.issueKey },
     };
     return finalizeMutation(context, "jira_add_comment", data);
   }
 
-  const posted = receivedComment(context, input.issueKey, response);
+  const posted = receivedComment(context, input.issueKey, write.success);
   let saved: Record<string, unknown> | undefined;
   if (posted !== undefined) {
-    try {
-      saved = await readSavedComment(context, input.issueKey, posted.id, options);
-    } catch {
-      saved = undefined;
-    }
+    saved = yield* Effect.catchCause(readSavedComment(input.issueKey, posted.id, options), () =>
+      Effect.succeed(undefined),
+    );
   }
-  const after = await readAfter(context, input.issueKey, [], options);
+  const after = yield* readAfter(input.issueKey, [], options);
   const savedBody = typeof saved?.body === "string" ? saved.body : undefined;
   const confirmed = posted !== undefined && savedBody === body;
   const data: MutationData = {
@@ -320,65 +318,81 @@ export async function addComment(
     issueKey: input.issueKey,
     ...(before.id === undefined ? {} : { issueId: before.id }),
     browseUrl: issueBrowseUrl(context, input.issueKey),
-    changedFields: [fieldIdSchema.parse("comment")],
+    changedFields: [Schema.decodeUnknownSync(fieldIdSchema)("comment")],
     before: snapshotForMutation(before),
     after: snapshotForMutation(after),
-    ...(posted === undefined ? {} : {
-      comment: commentReceipt(context, input.issueKey, posted.id, saved ?? {
-        body,
-        ...(posted.created === undefined ? {} : { created: posted.created }),
-        ...(posted.updated === undefined ? {} : { updated: posted.updated }),
-      }),
-    }),
+    ...(posted === undefined
+      ? {}
+      : {
+          comment: commentReceipt(
+            context,
+            input.issueKey,
+            posted.id,
+            saved ?? {
+              body,
+              ...(posted.created === undefined ? {} : { created: posted.created }),
+              ...(posted.updated === undefined ? {} : { updated: posted.updated }),
+            },
+          ),
+        }),
     startedAt,
-    finishedAt: now(),
-    ...(!confirmed ? {
-      message: posted === undefined
-        ? "Jira accepted the comment request but returned no verifiable comment id. Reconcile the issue comments before retrying."
-        : saved === undefined
-          ? "The comment id was returned, but the saved comment could not be read back. Reconcile before retrying."
-          : "The saved comment body did not match the submitted native text. Reconcile before retrying.",
-      reconciliation: { action: "list_comments" as const, issueKey: input.issueKey },
-    } : {}),
+    finishedAt: yield* currentTimestamp,
+    ...(!confirmed
+      ? {
+          message:
+            posted === undefined
+              ? "Jira accepted the comment request but returned no verifiable comment id. Reconcile the issue comments before retrying."
+              : saved === undefined
+                ? "The comment id was returned, but the saved comment could not be read back. Reconcile before retrying."
+                : "The saved comment body did not match the submitted native text. Reconcile before retrying.",
+          reconciliation: { action: "list_comments" as const, issueKey: input.issueKey },
+        }
+      : {}),
   };
   return finalizeMutation(context, "jira_add_comment", data);
-}
+}, jiraFailures);
 
-export async function transitionIssue(
-  context: JiraContext,
+export const transitionIssue = Effect.fnUntraced(function* (
   input: ToolInput<"jira_transition_issue">,
   options: CallOptions,
-): Promise<ToolOutput<"jira_transition_issue">> {
+): Effect.fn.Return<ToolOutput<"jira_transition_issue">, JiraRequestError, Jira> {
+  const context = yield* Jira;
   requireWrites(context);
-  const startedAt = now();
-  const transition = await getSelectedTransition(context, input.issueKey, input.transitionId, options);
+  const startedAt = yield* currentTimestamp;
+  const transition = yield* getSelectedTransition(input.issueKey, input.transitionId, options);
   const requiredFields = Object.entries(transition.fields)
-    .filter(([, value]) => typeof value === "object" && value !== null && !Array.isArray(value)
-      && (value as Record<string, unknown>).required === true)
+    .filter(
+      ([, value]) =>
+        typeof value === "object" &&
+        value !== null &&
+        !Array.isArray(value) &&
+        (value as Record<string, unknown>).required === true,
+    )
     .map(([id]) => id);
   const snapshotFields = [...new Set([...Object.keys(input.fields), ...requiredFields])];
   if (snapshotFields.length > 200) throw unexpected("transition snapshot field count exceeded the bounded limit");
 
-  const before = await readIssueSnapshot(context, input.issueKey, snapshotFields, options);
+  const before = yield* readIssueSnapshot(input.issueKey, snapshotFields, options);
   assertExpectedUpdated(before, input.expectedUpdated);
-  validateTransitionFields(input.fields, transition.fields, {
-    ...before.fields,
-    ...(before.status === null ? {} : { status: before.status }),
-  }, input.comment !== undefined);
-  const body = input.comment === undefined
-    ? undefined
-    : await nativeCommentBody(context, input.comment, options);
+  validateTransitionFields(
+    input.fields,
+    transition.fields,
+    {
+      ...before.fields,
+      ...(before.status === null ? {} : { status: before.status }),
+    },
+    input.comment !== undefined,
+  );
+  const body = input.comment === undefined ? undefined : yield* nativeCommentBody(input.comment, options);
 
   let beforeComments: CommentEvidence | undefined;
   if (body !== undefined) {
-    try {
-      beforeComments = await readCommentEvidence(context, input.issueKey, options);
-    } catch {
-      beforeComments = { complete: false, items: [] };
-    }
+    beforeComments = yield* Effect.catchCause(readCommentEvidence(input.issueKey, options), () =>
+      Effect.succeed({ complete: false, items: [] }),
+    );
   }
 
-  const current = await readIssueSnapshot(context, input.issueKey, snapshotFields, options);
+  const current = yield* readIssueSnapshot(input.issueKey, snapshotFields, options);
   assertExpectedUpdated(current, input.expectedUpdated);
 
   const request: Record<string, unknown> = {
@@ -386,32 +400,25 @@ export async function transitionIssue(
     ...(Object.keys(input.fields).length === 0 ? {} : { fields: input.fields }),
     ...(body === undefined ? {} : { update: { comment: [{ add: { body } }] } }),
   };
-  let postOutcomeUnknown = false;
-  try {
-    await context.sendJson(
-      "POST",
-      `issue/${encodeURIComponent(input.issueKey)}/transitions`,
-      request,
-      options.signal,
-    );
-  } catch (error) {
-    if (!isUnknownOutcome(error)) throw error;
-    postOutcomeUnknown = true;
-  }
+  const write = yield* Effect.result(
+    context.sendJson("POST", `issue/${encodeURIComponent(input.issueKey)}/transitions`, request, options.signal),
+  );
+  const postOutcomeUnknown = Result.isFailure(write);
+  if (postOutcomeUnknown && !isUnknownOutcome(write.failure)) return yield* Effect.fail(write.failure);
 
-  const after = await readAfter(context, input.issueKey, snapshotFields, options);
+  const after = yield* readAfter(input.issueKey, snapshotFields, options);
   let savedComment: CommentReceipt | undefined;
   let commentVerified = body === undefined;
   if (body !== undefined && beforeComments?.complete === true) {
-    try {
-      const afterComments = await readCommentEvidence(context, input.issueKey, options);
+    yield* Effect.gen(function* () {
+      const afterComments = yield* readCommentEvidence(input.issueKey, options);
       if (afterComments.complete) {
-        const beforeIds = new Set(beforeComments.items.map(item => item.id));
-        const added = afterComments.items.filter(item => !beforeIds.has(item.id));
+        const beforeIds = new Set(beforeComments.items.map((item) => item.id));
+        const added = afterComments.items.filter((item) => !beforeIds.has(item.id));
         if (added.length === 1 && added[0]?.body === body) {
           const item = added[0];
           savedComment = commentReceipt(context, input.issueKey, item.id, { body: item.body });
-          const rawResponse = await context.getJson(
+          const rawResponse = yield* context.getJson(
             `issue/${encodeURIComponent(input.issueKey)}/comment/${encodeURIComponent(item.id)}`,
             options.signal,
           );
@@ -424,19 +431,17 @@ export async function transitionIssue(
           }
         }
       }
-    } catch {
-      commentVerified = false;
-    }
+    }).pipe(Effect.catchCause(() => Effect.void));
   }
 
-  const statusConfirmed = after !== null && after.key === input.issueKey
-    && after.status?.id === transition.destinationStatus.id;
+  const statusConfirmed =
+    after !== null && after.key === input.issueKey && after.status?.id === transition.destinationStatus.id;
   const fieldsConfirmed = after !== null && fieldsMatch(input.fields, after.fields);
   const confirmed = !postOutcomeUnknown && statusConfirmed && fieldsConfirmed && commentVerified;
   const changedFields = [
-    fieldIdSchema.parse("status"),
-    ...Object.keys(input.fields).map(id => fieldIdSchema.parse(id)),
-    ...(body === undefined ? [] : [fieldIdSchema.parse("comment")]),
+    Schema.decodeUnknownSync(fieldIdSchema)("status"),
+    ...Object.keys(input.fields).map((id) => Schema.decodeUnknownSync(fieldIdSchema)(id)),
+    ...(body === undefined ? [] : [Schema.decodeUnknownSync(fieldIdSchema)("comment")]),
   ];
   const message = confirmed
     ? undefined
@@ -461,14 +466,17 @@ export async function transitionIssue(
     transitionId: transition.id,
     destinationStatus: transition.destinationStatus,
     startedAt,
-    finishedAt: now(),
+    finishedAt: yield* currentTimestamp,
     concurrency: "preflight_only",
-    ...(message === undefined ? {} : {
-      message,
-      reconciliation: statusConfirmed && fieldsConfirmed && body !== undefined && !commentVerified
-        ? { action: "list_comments" as const, issueKey: input.issueKey }
-        : { action: "read_issue" as const, issueKey: input.issueKey },
-    }),
+    ...(message === undefined
+      ? {}
+      : {
+          message,
+          reconciliation:
+            statusConfirmed && fieldsConfirmed && body !== undefined && !commentVerified
+              ? { action: "list_comments" as const, issueKey: input.issueKey }
+              : { action: "read_issue" as const, issueKey: input.issueKey },
+        }),
   };
   return finalizeMutation(context, "jira_transition_issue", data);
-}
+}, jiraFailures);

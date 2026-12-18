@@ -1,7 +1,9 @@
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { JiraClient, JiraError, readConfig } from "../src/jira.js";
-import { inputSchemas } from "../src/schemas.js";
+import { inputSchemas, toolInputParseOptions } from "../src/schemas.js";
 
 type FetchHandler = (url: URL, init: RequestInit) => Promise<Response>;
 
@@ -11,7 +13,9 @@ function replaceFetch(handler: FetchHandler): () => void {
     const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     return handler(new URL(rawUrl), init);
   };
-  return () => { globalThis.fetch = original; };
+  return () => {
+    globalThis.fetch = original;
+  };
 }
 
 function json(body: unknown, status = 200): Response {
@@ -22,11 +26,13 @@ function json(body: unknown, status = 200): Response {
 }
 
 function client(writesEnabled = true): JiraClient {
-  return new JiraClient(readConfig({
-    JIRA_URL: "https://jira.example.com/jira",
-    JIRA_KEY: "unit-test-token",
-    ...(writesEnabled ? { JIRA_ENABLE_WRITES: "true" } : {}),
-  }));
+  return new JiraClient(
+    readConfig({
+      JIRA_URL: "https://jira.example.com/jira",
+      JIRA_KEY: "unit-test-token",
+      ...(writesEnabled ? { JIRA_ENABLE_WRITES: "true" } : {}),
+    }),
+  );
 }
 
 const options = { signal: new AbortController().signal };
@@ -46,9 +52,8 @@ function metadataFixture() {
     required: false,
     schema: { type: index === 1 ? "array" : "string" },
     operations: ["set"],
-    allowedValues: index === 0 ? [{ id: "blue", value: "Blue" }]
-      : index === 1 ? [{ id: "701", name: "Current sprint" }]
-        : [],
+    allowedValues:
+      index === 0 ? [{ id: "blue", value: "Blue" }] : index === 1 ? [{ id: "701", name: "Current sprint" }] : [],
   }));
   fields.unshift({
     fieldId: "summary",
@@ -74,11 +79,7 @@ function page(values: unknown[], url: URL, mismatchOffset = false): Response {
   });
 }
 
-function snapshot(
-  key: string,
-  updated: string,
-  fields: Record<string, unknown> = {},
-): unknown {
+function snapshot(key: string, updated: string, fields: Record<string, unknown> = {}): unknown {
   return {
     id: "10042",
     key,
@@ -100,21 +101,39 @@ test("disabled direct writes fail before any Jira request", async () => {
   });
   try {
     const disabled = client(false);
-    const create = inputSchemas.jira_create_issue.parse({
-      projectKey: "SIMPL", issueTypeId: "10101", fields: { summary: "New" },
+    const create = Schema.decodeUnknownSync(
+      inputSchemas.jira_create_issue,
+      toolInputParseOptions,
+    )({
+      projectKey: "SIMPL",
+      issueTypeId: "10101",
+      fields: { summary: "New" },
     });
-    const update = inputSchemas.jira_update_issue.parse({
-      issueKey, expectedUpdated: oldUpdated, fields: { summary: "New" },
+    const update = Schema.decodeUnknownSync(
+      inputSchemas.jira_update_issue,
+      toolInputParseOptions,
+    )({
+      issueKey,
+      expectedUpdated: oldUpdated,
+      fields: { summary: "New" },
     });
-    const assign = inputSchemas.jira_assign_issue.parse({
-      issueKey, expectedUpdated: oldUpdated, assignee: null,
+    const assign = Schema.decodeUnknownSync(
+      inputSchemas.jira_assign_issue,
+      toolInputParseOptions,
+    )({
+      issueKey,
+      expectedUpdated: oldUpdated,
+      assignee: null,
     });
     for (const operation of [
-      () => disabled.createIssue(create, options),
-      () => disabled.updateIssue(update, options),
-      () => disabled.assignIssue(assign, options),
+      () => Effect.runPromise(disabled.createIssue(create, options)),
+      () => Effect.runPromise(disabled.updateIssue(update, options)),
+      () => Effect.runPromise(disabled.assignIssue(assign, options)),
     ]) {
-      await assert.rejects(operation, error => error instanceof JiraError && error.failure.kind === "writes_disabled");
+      await assert.rejects(
+        operation,
+        (error) => error instanceof JiraError && error.failure.kind === "writes_disabled",
+      );
     }
     assert.equal(fetchCount, 0);
   } finally {
@@ -142,24 +161,34 @@ test("create validates complete paginated project/type metadata and confirms sav
     if (url.pathname.endsWith(`/issue/${issueKey}`) && init.method === "GET") {
       const requested = url.searchParams.get("fields")?.split(",") ?? [];
       assert.deepEqual(requested, ["updated", "status", "summary", "customfield_90000", "customfield_90001"]);
-      return json(snapshot(issueKey, newUpdated, {
-        summary: "Created issue",
-        customfield_90000: { id: "blue", value: "Blue" },
-        customfield_90001: { id: "701", name: "Current sprint" },
-      }));
+      return json(
+        snapshot(issueKey, newUpdated, {
+          summary: "Created issue",
+          customfield_90000: { id: "blue", value: "Blue" },
+          customfield_90001: { id: "701", name: "Current sprint" },
+        }),
+      );
     }
     return json({ errorMessages: ["unexpected request"] }, 404);
   });
   try {
-    const result = await client().createIssue(inputSchemas.jira_create_issue.parse({
-      projectKey: "SIMPL",
-      issueTypeId: "10101",
-      fields: {
-        summary: "Created issue",
-        customfield_90000: { id: "blue" },
-        customfield_90001: 701,
-      },
-    }), options);
+    const result = await Effect.runPromise(
+      client().createIssue(
+        Schema.decodeUnknownSync(
+          inputSchemas.jira_create_issue,
+          toolInputParseOptions,
+        )({
+          projectKey: "SIMPL",
+          issueTypeId: "10101",
+          fields: {
+            summary: "Created issue",
+            customfield_90000: { id: "blue" },
+            customfield_90001: 701,
+          },
+        }),
+        options,
+      ),
+    );
     assert.deepEqual(requestedPages, [
       { path: "types", startAt: 0 },
       { path: "types", startAt: 100 },
@@ -222,30 +251,36 @@ test("create resolves required assignee and verifies project-scoped assignabilit
     }
     if (url.pathname.endsWith(`/issue/${issueKey}`) && init.method === "GET") {
       requests.push("readback");
-      return json(snapshot(issueKey, newUpdated, {
-        summary: "New issue",
-        assignee: { name: "native-user/7", displayName: "Example Person" },
-      }));
+      return json(
+        snapshot(issueKey, newUpdated, {
+          summary: "New issue",
+          assignee: { name: "native-user/7", displayName: "Example Person" },
+        }),
+      );
     }
     return json({}, 404);
   });
   try {
     const jira = client();
-    const input = inputSchemas.jira_create_issue.parse({
+    const input = Schema.decodeUnknownSync(
+      inputSchemas.jira_create_issue,
+      toolInputParseOptions,
+    )({
       projectKey: "SIMPL",
       issueTypeId: "10101",
       fields: { summary: "New issue", assignee: { name: "native-user/7" } },
     });
-    const result = await jira.createIssue(input, options);
+    const result = await Effect.runPromise(jira.createIssue(input, options));
     assert.equal(result.data.outcome, "confirmed");
     assert.deepEqual(requests, ["resolve", "project-assignability", "create", "readback"]);
 
     projectAssignable = false;
     await assert.rejects(
-      jira.createIssue(input, options),
-      error => error instanceof JiraError
-        && error.failure.kind === "field_validation"
-        && error.failure.source === "local_preflight",
+      Effect.runPromise(jira.createIssue(input, options)),
+      (error) =>
+        error instanceof JiraError &&
+        error.failure.kind === "field_validation" &&
+        error.failure.source === "local_preflight",
     );
     assert.equal(writeCount, 1);
   } finally {
@@ -270,32 +305,47 @@ test("create rejects missing required fields, unknown options, and incomplete me
   });
   try {
     const jira = client();
-    const missingRequired = inputSchemas.jira_create_issue.parse({
-      projectKey: "SIMPL", issueTypeId: "10101", fields: {},
+    const missingRequired = Schema.decodeUnknownSync(
+      inputSchemas.jira_create_issue,
+      toolInputParseOptions,
+    )({
+      projectKey: "SIMPL",
+      issueTypeId: "10101",
+      fields: {},
     });
     await assert.rejects(
-      jira.createIssue(missingRequired, options),
-      error => error instanceof JiraError && error.failure.kind === "field_validation"
-        && error.failure.source === "local_preflight",
+      Effect.runPromise(jira.createIssue(missingRequired, options)),
+      (error) =>
+        error instanceof JiraError &&
+        error.failure.kind === "field_validation" &&
+        error.failure.source === "local_preflight",
     );
 
-    const badOption = inputSchemas.jira_create_issue.parse({
+    const badOption = Schema.decodeUnknownSync(
+      inputSchemas.jira_create_issue,
+      toolInputParseOptions,
+    )({
       projectKey: "SIMPL",
       issueTypeId: "10101",
       fields: { summary: "New", customfield_90000: { id: "not-current" } },
     });
     await assert.rejects(
-      jira.createIssue(badOption, options),
-      error => error instanceof JiraError && error.failure.kind === "field_validation",
+      Effect.runPromise(jira.createIssue(badOption, options)),
+      (error) => error instanceof JiraError && error.failure.kind === "field_validation",
     );
 
     mismatchPaging = true;
-    const completeInput = inputSchemas.jira_create_issue.parse({
-      projectKey: "SIMPL", issueTypeId: "10101", fields: { summary: "New" },
+    const completeInput = Schema.decodeUnknownSync(
+      inputSchemas.jira_create_issue,
+      toolInputParseOptions,
+    )({
+      projectKey: "SIMPL",
+      issueTypeId: "10101",
+      fields: { summary: "New" },
     });
     await assert.rejects(
-      jira.createIssue(completeInput, options),
-      error => error instanceof JiraError && error.failure.kind === "unexpected_response",
+      Effect.runPromise(jira.createIssue(completeInput, options)),
+      (error) => error instanceof JiraError && error.failure.kind === "unexpected_response",
     );
     assert.equal(writeCount, 0);
   } finally {
@@ -325,15 +375,26 @@ test("required metadata errors are capped and direct callers to the paged create
   });
   try {
     await assert.rejects(
-      client().createIssue(inputSchemas.jira_create_issue.parse({
-        projectKey: "SIMPL", issueTypeId: "10101", fields: {},
-      }), options),
-      error => error instanceof JiraError
-        && error.failure.kind === "field_validation"
-        && error.failure.source === "local_preflight"
-        && Object.keys(error.failure.fieldErrors ?? {}).length === 40
-        && error.failure.messages?.[0]?.includes("page through current create metadata")
-        && Buffer.byteLength(JSON.stringify(error.failure), "utf8") < 256 * 1024,
+      Effect.runPromise(
+        client().createIssue(
+          Schema.decodeUnknownSync(
+            inputSchemas.jira_create_issue,
+            toolInputParseOptions,
+          )({
+            projectKey: "SIMPL",
+            issueTypeId: "10101",
+            fields: {},
+          }),
+          options,
+        ),
+      ),
+      (error) =>
+        error instanceof JiraError &&
+        error.failure.kind === "field_validation" &&
+        error.failure.source === "local_preflight" &&
+        Object.keys(error.failure.fieldErrors ?? {}).length === 40 &&
+        error.failure.messages?.[0]?.includes("page through current create metadata") &&
+        Buffer.byteLength(JSON.stringify(error.failure), "utf8") < 256 * 1024,
     );
     assert.equal(writeCount, 0);
   } finally {
@@ -346,17 +407,21 @@ test("updates use edit metadata, check revision, and send only requested fields"
   let issueReads = 0;
   const restore = replaceFetch(async (url, init) => {
     if (url.pathname.endsWith(`/issue/${issueKey}/editmeta`)) {
-      return json({ fields: {
-        summary: { required: true, operations: ["set"], allowedValues: [] },
-        customfield_90000: { required: false, operations: ["set"], allowedValues: [] },
-        status: { required: false, operations: ["set"], allowedValues: [] },
-      } });
+      return json({
+        fields: {
+          summary: { required: true, operations: ["set"], allowedValues: [] },
+          customfield_90000: { required: false, operations: ["set"], allowedValues: [] },
+          status: { required: false, operations: ["set"], allowedValues: [] },
+        },
+      });
     }
     if (url.pathname.endsWith(`/issue/${issueKey}`) && init.method === "GET") {
       issueReads += 1;
-      return json(snapshot(issueKey, issueReads === 1 ? oldUpdated : newUpdated, {
-        summary: issueReads === 1 ? "Current summary" : "Only this changed",
-      }));
+      return json(
+        snapshot(issueKey, issueReads === 1 ? oldUpdated : newUpdated, {
+          summary: issueReads === 1 ? "Current summary" : "Only this changed",
+        }),
+      );
     }
     if (url.pathname.endsWith(`/issue/${issueKey}`) && init.method === "PUT") {
       updateBody = JSON.parse(String(init.body));
@@ -365,11 +430,19 @@ test("updates use edit metadata, check revision, and send only requested fields"
     return json({}, 404);
   });
   try {
-    const result = await client().updateIssue(inputSchemas.jira_update_issue.parse({
-      issueKey,
-      expectedUpdated: oldUpdated,
-      fields: { summary: "Only this changed" },
-    }), options);
+    const result = await Effect.runPromise(
+      client().updateIssue(
+        Schema.decodeUnknownSync(
+          inputSchemas.jira_update_issue,
+          toolInputParseOptions,
+        )({
+          issueKey,
+          expectedUpdated: oldUpdated,
+          fields: { summary: "Only this changed" },
+        }),
+        options,
+      ),
+    );
     assert.deepEqual(updateBody, { fields: { summary: "Only this changed" } });
     assert.equal(result.data.outcome, "confirmed");
     assert.equal(result.data.concurrency, "preflight_only");
@@ -386,20 +459,24 @@ test("optional select fields can be cleared with sparse null updates", async () 
   let writeCount = 0;
   const restore = replaceFetch(async (url, init) => {
     if (url.pathname.endsWith(`/issue/${issueKey}/editmeta`)) {
-      return json({ fields: {
-        summary: { required: true, operations: ["set"], allowedValues: [] },
-        customfield_90000: {
-          required: false,
-          operations: ["set"],
-          allowedValues: [{ id: "blue", value: "Blue" }],
+      return json({
+        fields: {
+          summary: { required: true, operations: ["set"], allowedValues: [] },
+          customfield_90000: {
+            required: false,
+            operations: ["set"],
+            allowedValues: [{ id: "blue", value: "Blue" }],
+          },
         },
-      } });
+      });
     }
     if (url.pathname.endsWith(`/issue/${issueKey}`) && init.method === "GET") {
       issueReads += 1;
-      return json(snapshot(issueKey, issueReads === 1 ? oldUpdated : newUpdated, {
-        customfield_90000: issueReads === 1 ? { id: "blue", value: "Blue" } : null,
-      }));
+      return json(
+        snapshot(issueKey, issueReads === 1 ? oldUpdated : newUpdated, {
+          customfield_90000: issueReads === 1 ? { id: "blue", value: "Blue" } : null,
+        }),
+      );
     }
     if (url.pathname.endsWith(`/issue/${issueKey}`) && init.method === "PUT") {
       writeCount += 1;
@@ -410,27 +487,46 @@ test("optional select fields can be cleared with sparse null updates", async () 
   });
   try {
     const jira = client();
-    const result = await jira.updateIssue(inputSchemas.jira_update_issue.parse({
-      issueKey,
-      expectedUpdated: oldUpdated,
-      fields: { customfield_90000: null },
-    }), options);
+    const result = await Effect.runPromise(
+      jira.updateIssue(
+        Schema.decodeUnknownSync(
+          inputSchemas.jira_update_issue,
+          toolInputParseOptions,
+        )({
+          issueKey,
+          expectedUpdated: oldUpdated,
+          fields: { customfield_90000: null },
+        }),
+        options,
+      ),
+    );
     assert.deepEqual(updateBody, { fields: { customfield_90000: null } });
     assert.equal(result.data.outcome, "confirmed");
     assert.equal(Object.keys(result.data.after?.fields ?? {}).length, 1);
-    const clearedValue = Object.entries(result.data.after?.fields ?? {}).find(([fieldId]) => fieldId === "customfield_90000")?.[1];
+    const clearedValue = Object.entries(result.data.after?.fields ?? {}).find(
+      ([fieldId]) => fieldId === "customfield_90000",
+    )?.[1];
     assert.equal(clearedValue, null);
     assert.equal(writeCount, 1);
 
     await assert.rejects(
-      jira.updateIssue(inputSchemas.jira_update_issue.parse({
-        issueKey,
-        expectedUpdated: oldUpdated,
-        fields: { summary: null },
-      }), options),
-      error => error instanceof JiraError
-        && error.failure.kind === "field_validation"
-        && error.failure.source === "local_preflight",
+      Effect.runPromise(
+        jira.updateIssue(
+          Schema.decodeUnknownSync(
+            inputSchemas.jira_update_issue,
+            toolInputParseOptions,
+          )({
+            issueKey,
+            expectedUpdated: oldUpdated,
+            fields: { summary: null },
+          }),
+          options,
+        ),
+      ),
+      (error) =>
+        error instanceof JiraError &&
+        error.failure.kind === "field_validation" &&
+        error.failure.source === "local_preflight",
     );
     assert.equal(writeCount, 1);
   } finally {
@@ -454,28 +550,61 @@ test("stale updates and reserved status edits are rejected before mutation", asy
     return json({}, 404);
   });
   try {
-    const stale = inputSchemas.jira_update_issue.parse({
-      issueKey, expectedUpdated: oldUpdated, fields: { summary: "Overwrite" },
+    const stale = Schema.decodeUnknownSync(
+      inputSchemas.jira_update_issue,
+      toolInputParseOptions,
+    )({
+      issueKey,
+      expectedUpdated: oldUpdated,
+      fields: { summary: "Overwrite" },
     });
     await assert.rejects(
-      client().updateIssue(stale, options),
-      error => error instanceof JiraError && error.failure.kind === "conflict"
-        && error.failure.expectedUpdated === oldUpdated
-        && error.failure.observedUpdated === newUpdated,
+      Effect.runPromise(client().updateIssue(stale, options)),
+      (error) =>
+        error instanceof JiraError &&
+        error.failure.kind === "conflict" &&
+        error.failure.expectedUpdated === oldUpdated &&
+        error.failure.observedUpdated === newUpdated,
     );
-    assert.throws(() => inputSchemas.jira_update_issue.parse({
-      issueKey, expectedUpdated: oldUpdated, fields: { status: "Done" },
-    }));
-    assert.throws(() => inputSchemas.jira_update_issue.parse({
-      issueKey, expectedUpdated: oldUpdated, fields: { assignee: { name: "native-user/7" } },
-    }));
-    const createAssignee = inputSchemas.jira_create_issue.parse({
-      projectKey: "SIMPL", issueTypeId: "10101", fields: { assignee: { name: "native-user/7" } },
+    assert.throws(() =>
+      Schema.decodeUnknownSync(
+        inputSchemas.jira_update_issue,
+        toolInputParseOptions,
+      )({
+        issueKey,
+        expectedUpdated: oldUpdated,
+        fields: { status: "Done" },
+      }),
+    );
+    assert.throws(() =>
+      Schema.decodeUnknownSync(
+        inputSchemas.jira_update_issue,
+        toolInputParseOptions,
+      )({
+        issueKey,
+        expectedUpdated: oldUpdated,
+        fields: { assignee: { name: "native-user/7" } },
+      }),
+    );
+    const createAssignee = Schema.decodeUnknownSync(
+      inputSchemas.jira_create_issue,
+      toolInputParseOptions,
+    )({
+      projectKey: "SIMPL",
+      issueTypeId: "10101",
+      fields: { assignee: { name: "native-user/7" } },
     });
     assert.deepEqual(createAssignee.fields, { assignee: { name: "native-user/7" } });
-    assert.throws(() => inputSchemas.jira_create_issue.parse({
-      projectKey: "SIMPL", issueTypeId: "10101", fields: { assignee: { displayName: "Example" } },
-    }));
+    assert.throws(() =>
+      Schema.decodeUnknownSync(
+        inputSchemas.jira_create_issue,
+        toolInputParseOptions,
+      )({
+        projectKey: "SIMPL",
+        issueTypeId: "10101",
+        fields: { assignee: { displayName: "Example" } },
+      }),
+    );
     assert.equal(updateCount, 0);
   } finally {
     restore();
@@ -490,7 +619,9 @@ test("a successful update receipt is unknown when readback differs from the requ
     }
     if (url.pathname.endsWith(`/issue/${issueKey}`) && init.method === "GET") {
       issueReads += 1;
-      return json(snapshot(issueKey, issueReads === 1 ? oldUpdated : newUpdated, { summary: "Jira-normalized-differently" }));
+      return json(
+        snapshot(issueKey, issueReads === 1 ? oldUpdated : newUpdated, { summary: "Jira-normalized-differently" }),
+      );
     }
     if (url.pathname.endsWith(`/issue/${issueKey}`) && init.method === "PUT") {
       return new Response(null, { status: 204 });
@@ -498,9 +629,19 @@ test("a successful update receipt is unknown when readback differs from the requ
     return json({}, 404);
   });
   try {
-    const result = await client().updateIssue(inputSchemas.jira_update_issue.parse({
-      issueKey, expectedUpdated: oldUpdated, fields: { summary: "Requested summary" },
-    }), options);
+    const result = await Effect.runPromise(
+      client().updateIssue(
+        Schema.decodeUnknownSync(
+          inputSchemas.jira_update_issue,
+          toolInputParseOptions,
+        )({
+          issueKey,
+          expectedUpdated: oldUpdated,
+          fields: { summary: "Requested summary" },
+        }),
+        options,
+      ),
+    );
     assert.equal(result.data.outcome, "unknown");
     assert.equal(result.data.issueId, "10042");
     assert.ok(result.data.message?.includes("could not be confirmed"));
@@ -525,9 +666,11 @@ test("assignment resolves the exact active username, checks issue assignability,
       return json([{ name: "native-user/7", active: true, displayName: "Example Person" }]);
     }
     if (url.pathname.endsWith(`/issue/${issueKey}`) && init.method === "GET") {
-      return json(snapshot(issueKey, oldUpdated, {
-        assignee: assignedName === null ? null : { name: assignedName, displayName: "Example Person" },
-      }));
+      return json(
+        snapshot(issueKey, oldUpdated, {
+          assignee: assignedName === null ? null : { name: assignedName, displayName: "Example Person" },
+        }),
+      );
     }
     if (url.pathname.endsWith(`/issue/${issueKey}/assignee`) && init.method === "PUT") {
       const body = JSON.parse(String(init.body)) as { name: string | null };
@@ -539,15 +682,35 @@ test("assignment resolves the exact active username, checks issue assignability,
   });
   try {
     const jira = client();
-    const assigned = await jira.assignIssue(inputSchemas.jira_assign_issue.parse({
-      issueKey, expectedUpdated: oldUpdated, assignee: { name: "native-user/7" },
-    }), options);
+    const assigned = await Effect.runPromise(
+      jira.assignIssue(
+        Schema.decodeUnknownSync(
+          inputSchemas.jira_assign_issue,
+          toolInputParseOptions,
+        )({
+          issueKey,
+          expectedUpdated: oldUpdated,
+          assignee: { name: "native-user/7" },
+        }),
+        options,
+      ),
+    );
     assert.equal(assigned.data.outcome, "confirmed");
     assert.deepEqual(writes[0], { name: "native-user/7" });
 
-    const unassigned = await jira.assignIssue(inputSchemas.jira_assign_issue.parse({
-      issueKey, expectedUpdated: oldUpdated, assignee: null,
-    }), options);
+    const unassigned = await Effect.runPromise(
+      jira.assignIssue(
+        Schema.decodeUnknownSync(
+          inputSchemas.jira_assign_issue,
+          toolInputParseOptions,
+        )({
+          issueKey,
+          expectedUpdated: oldUpdated,
+          assignee: null,
+        }),
+        options,
+      ),
+    );
     assert.equal(unassigned.data.outcome, "confirmed");
     assert.deepEqual(writes[1], { name: null });
     assert.equal(identityReads, 1);
@@ -568,11 +731,23 @@ test("assignment rejects a username that does not match the issue-scoped assigna
   });
   try {
     await assert.rejects(
-      client().assignIssue(inputSchemas.jira_assign_issue.parse({
-        issueKey, expectedUpdated: oldUpdated, assignee: { name: "native-user/7" },
-      }), options),
-      error => error instanceof JiraError && error.failure.kind === "field_validation"
-        && error.failure.source === "local_preflight",
+      Effect.runPromise(
+        client().assignIssue(
+          Schema.decodeUnknownSync(
+            inputSchemas.jira_assign_issue,
+            toolInputParseOptions,
+          )({
+            issueKey,
+            expectedUpdated: oldUpdated,
+            assignee: { name: "native-user/7" },
+          }),
+          options,
+        ),
+      ),
+      (error) =>
+        error instanceof JiraError &&
+        error.failure.kind === "field_validation" &&
+        error.failure.source === "local_preflight",
     );
     assert.equal(writeCount, 0);
   } finally {
@@ -581,21 +756,32 @@ test("assignment rejects a username that does not match the issue-scoped assigna
 });
 
 test("assignable-user reads never disguise a Jira key as a username", async () => {
-  const restore = replaceFetch(async url => {
+  const restore = replaceFetch(async (url) => {
     if (url.pathname.endsWith("/user/assignable/search")) {
       return json([{ key: "server-key", displayName: "Example Person", active: true }]);
     }
     return json({}, 404);
   });
   try {
-    const result = await client().findAssignableUsers(inputSchemas.jira_find_assignable_users.parse({
-      projectKey: "SIMPL", query: "Example",
-    }), options);
-    assert.deepEqual(result.data.items, [{
-      key: "server-key",
-      displayName: "Example Person",
-      active: true,
-    }]);
+    const result = await Effect.runPromise(
+      client().findAssignableUsers(
+        Schema.decodeUnknownSync(
+          inputSchemas.jira_find_assignable_users,
+          toolInputParseOptions,
+        )({
+          projectKey: "SIMPL",
+          query: "Example",
+        }),
+        options,
+      ),
+    );
+    assert.deepEqual(result.data.items, [
+      {
+        key: "server-key",
+        displayName: "Example Person",
+        active: true,
+      },
+    ]);
     assert.equal("name" in result.data.items[0]!, false);
   } finally {
     restore();
@@ -604,10 +790,9 @@ test("assignable-user reads never disguise a Jira key as a username", async () =
 
 test("large field snapshots are compacted without losing the mutation receipt", async () => {
   const { types, fields } = metadataFixture();
-  const requestedFields = Object.fromEntries(Array.from({ length: 20 }, (_value, index) => [
-    `customfield_${90002 + index}`,
-    "x".repeat(2_000),
-  ]));
+  const requestedFields = Object.fromEntries(
+    Array.from({ length: 20 }, (_value, index) => [`customfield_${90002 + index}`, "x".repeat(2_000)]),
+  );
   let savedFields: Record<string, unknown> | undefined;
   const restore = replaceFetch(async (url, init) => {
     if (url.pathname.endsWith("/issue/createmeta/SIMPL/issuetypes")) return page(types, url);
@@ -623,13 +808,23 @@ test("large field snapshots are compacted without losing the mutation receipt", 
     return json({}, 404);
   });
   try {
-    const result = await client().createIssue(inputSchemas.jira_create_issue.parse({
-      projectKey: "SIMPL",
-      issueTypeId: "10101",
-      fields: { summary: "Bounded snapshot", ...requestedFields },
-    }), options);
+    const result = await Effect.runPromise(
+      client().createIssue(
+        Schema.decodeUnknownSync(
+          inputSchemas.jira_create_issue,
+          toolInputParseOptions,
+        )({
+          projectKey: "SIMPL",
+          issueTypeId: "10101",
+          fields: { summary: "Bounded snapshot", ...requestedFields },
+        }),
+        options,
+      ),
+    );
     assert.equal(result.data.outcome, "confirmed");
-    const compacted = Object.entries(result.data.after?.fields ?? {}).find(([fieldId]) => fieldId === "customfield_90002")?.[1];
+    const compacted = Object.entries(result.data.after?.fields ?? {}).find(
+      ([fieldId]) => fieldId === "customfield_90002",
+    )?.[1];
     assert.deepEqual(compacted, { truncated: true, preview: "x".repeat(512) });
     assert.ok(Buffer.byteLength(JSON.stringify(result), "utf8") < 220 * 1024);
   } finally {
@@ -650,9 +845,19 @@ test("unknown mutation outcomes are explicit, bounded, and never retried", async
     return json({});
   });
   try {
-    const result = await client().createIssue(inputSchemas.jira_create_issue.parse({
-      projectKey: "SIMPL", issueTypeId: "10101", fields: { summary: "New" },
-    }), options);
+    const result = await Effect.runPromise(
+      client().createIssue(
+        Schema.decodeUnknownSync(
+          inputSchemas.jira_create_issue,
+          toolInputParseOptions,
+        )({
+          projectKey: "SIMPL",
+          issueTypeId: "10101",
+          fields: { summary: "New" },
+        }),
+        options,
+      ),
+    );
     assert.equal(postCount, 1);
     assert.equal(result.data.outcome, "unknown");
     assert.equal(result.data.issueKey, undefined);
@@ -673,9 +878,19 @@ test("creation receipt IDs survive malformed-receipt readback failures", async (
     return json({}, 404);
   });
   try {
-    const result = await client().createIssue(inputSchemas.jira_create_issue.parse({
-      projectKey: "SIMPL", issueTypeId: "10101", fields: { summary: "New" },
-    }), options);
+    const result = await Effect.runPromise(
+      client().createIssue(
+        Schema.decodeUnknownSync(
+          inputSchemas.jira_create_issue,
+          toolInputParseOptions,
+        )({
+          projectKey: "SIMPL",
+          issueTypeId: "10101",
+          fields: { summary: "New" },
+        }),
+        options,
+      ),
+    );
     assert.equal(result.data.outcome, "unknown");
     assert.equal(result.data.issueId, "10042");
     assert.equal(result.data.issueKey, undefined);

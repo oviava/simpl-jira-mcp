@@ -591,11 +591,7 @@
         {
           "id": "51",
           "name": "Cancelled",
-          "fields": [
-            "resolution",
-            "fixVersions",
-            "worklog"
-          ]
+          "fields": ["resolution", "fixVersions", "worklog"]
         },
         {
           "id": "61",

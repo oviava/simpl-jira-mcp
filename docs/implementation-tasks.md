@@ -4,10 +4,10 @@ Build an MCP server for one person using their own Jira personal access token. R
 
 Configuration comes from environment variables:
 
-| Variable | Requirement |
-| --- | --- |
-| `JIRA_URL` | Required. Base URL of the user's Jira installation, including any installation path. |
-| `JIRA_KEY` | Required. The user's personal access token. Retains the name used in discovery. |
+| Variable             | Requirement                                                                                      |
+| -------------------- | ------------------------------------------------------------------------------------------------ |
+| `JIRA_URL`           | Required. Base URL of the user's Jira installation, including any installation path.             |
+| `JIRA_KEY`           | Required. The user's personal access token. Retains the name used in discovery.                  |
 | `JIRA_ENABLE_WRITES` | Optional. Defaults to `false`. Exact `true` advertises and enables five narrow write operations. |
 
 Implementation status: tasks 1–8 and 10 have runtime and synthetic Jira/MCP-client coverage. The 22 registered read-only tools retain modern and legacy official-client stdio workflows. Five [write operations](writes.md) are opt-in. A historical clean installation of the packed artifact passed an official-client stdio smoke check. The attachment-byte reader remains unadvertised pending live content-route verification. Intended-host acceptance remains separate from automated client checks.

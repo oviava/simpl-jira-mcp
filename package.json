@@ -14,18 +14,24 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
+    "lint": "oxlint",
+    "format": "oxfmt --write",
+    "format:check": "oxfmt --check",
     "start": "node dist/index.js",
     "check:architecture": "node docs/architecture/check.ts",
     "census:allowlist": "node scripts/census-allowlist-state.mjs",
     "test": "npm run build && tsc -p tsconfig.test.json && node --test dist-test/test/*.test.js"
   },
   "dependencies": {
+    "@effect/platform-node": "4.2.1",
     "@modelcontextprotocol/server": "2.2.0",
-    "zod": "4.6.5"
+    "effect": "4.2.1"
   },
   "devDependencies": {
     "@modelcontextprotocol/client": "2.2.0",
     "@types/node": "24.19.1",
+    "oxfmt": "0.83.0",
+    "oxlint": "1.98.0",
     "typescript": "7.0.2"
   }
 }

@@ -23,7 +23,7 @@ async function walk(directory) {
     if (entry.name === ".bin") continue;
     const path = join(directory, entry.name);
     if (entry.isDirectory()) {
-      found.push(...await walk(path));
+      found.push(...(await walk(path)));
     } else if (entry.isFile() && entry.name === "package.json") {
       found.push(path);
     }
@@ -63,7 +63,9 @@ for (const name of actors) {
 const lifecycleOwners = [];
 for (const manifestPath of await walk(join(rootPath, "node_modules"))) {
   const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
-  const scripts = Object.fromEntries(Object.entries(manifest.scripts ?? {}).filter(([name]) => lifecycleNames.has(name)));
+  const scripts = Object.fromEntries(
+    Object.entries(manifest.scripts ?? {}).filter(([name]) => lifecycleNames.has(name)),
+  );
   if (Object.keys(scripts).length > 0) {
     lifecycleOwners.push({
       package: manifest.name ?? relative(rootPath, manifestPath),
@@ -74,10 +76,16 @@ for (const manifestPath of await walk(join(rootPath, "node_modules"))) {
   }
 }
 
-console.log(JSON.stringify({
-  investigation: "Report permission state across source/build actors and installed dependency lifecycle scripts.",
-  unsupportedPermissionIds: unsupported,
-  requiredPermissionIds: required,
-  actors: permissionActors,
-  lifecycleOwners,
-}, null, 2));
+console.log(
+  JSON.stringify(
+    {
+      investigation: "Report permission state across source/build actors and installed dependency lifecycle scripts.",
+      unsupportedPermissionIds: unsupported,
+      requiredPermissionIds: required,
+      actors: permissionActors,
+      lifecycleOwners,
+    },
+    null,
+    2,
+  ),
+);

@@ -1,4 +1,3 @@
-
 Develop opt-in write support for `oviava/simpl-jira-mcp`. Preserve the existing research tools and expose reusable Jira operations against the configured server. Different servers, projects, issue types and individual issues can expose different fields and transitions. Discover those capabilities from the target issue rather than embedding a particular team's workflow.
 
 Implement these features:

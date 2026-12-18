@@ -1,5 +1,5 @@
 /** SDK boundary sketch. No startup occurs when this file is imported. */
-import { McpServer } from "@modelcontextprotocol/server";
+import type { McpServer } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import type * as z from "zod/v4";
 import { inputSchemas } from "./schemas.js";
@@ -19,32 +19,39 @@ export function createServer(_jira: JiraClient, _writesEnabled: boolean): McpSer
 
 /** Representative registration. The adapter owns MCP encoding and error conversion. */
 export function registerSearchSketch(server: McpServer, jira: JiraClient): void {
-  server.registerTool("jira_search_issues", {
-    description: "Search visible Jira issues using JQL and return a bounded page.",
-    inputSchema: inputSchemas.jira_search_issues,
-    outputSchema: searchOutputSchema,
-    annotations: {
-      readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true,
+  server.registerTool(
+    "jira_search_issues",
+    {
+      description: "Search visible Jira issues using JQL and return a bounded page.",
+      inputSchema: inputSchemas.jira_search_issues,
+      outputSchema: searchOutputSchema,
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
     },
-  }, async (input, ctx) => {
-    try {
-      const output = await jira.searchIssues(input, { signal: ctx.mcpReq.signal });
-      // Verify the complete encoded result stays below 256 KiB before returning it.
-      // The client has already bounded whole items and supplied domain recovery data.
-      return {
-        structuredContent: output,
-        content: [{ type: "text", text: `Returned ${output.data.returnedCount} issues.` }],
-      };
-    } catch (error) {
-      if (ctx.mcpReq.signal.aborted) throw error;
-      if (error instanceof JiraError) {
-        // JiraFailure messages are sanitized when the upstream failure is classified.
-        return { isError: true, content: [{ type: "text", text: JSON.stringify(error.failure) }] };
+    async (input, ctx) => {
+      try {
+        const output = await jira.searchIssues(input, { signal: ctx.mcpReq.signal });
+        // Verify the complete encoded result stays below 256 KiB before returning it.
+        // The client has already bounded whole items and supplied domain recovery data.
+        return {
+          structuredContent: output,
+          content: [{ type: "text", text: `Returned ${output.data.returnedCount} issues.` }],
+        };
+      } catch (error) {
+        if (ctx.mcpReq.signal.aborted) throw error;
+        if (error instanceof JiraError) {
+          // JiraFailure messages are sanitized when the upstream failure is classified.
+          return { isError: true, content: [{ type: "text", text: JSON.stringify(error.failure) }] };
+        }
+        // Do not echo arbitrary exception messages, upstream bodies, or credentials.
+        return { isError: true, content: [{ type: "text", text: "Unexpected server error." }] };
       }
-      // Do not echo arbitrary exception messages, upstream bodies, or credentials.
-      return { isError: true, content: [{ type: "text", text: "Unexpected server error." }] };
-    }
-  });
+    },
+  );
 }
 
 /** Proposed entry point body; invoke only after replacing all contract declarations. */
@@ -52,6 +59,10 @@ export function startSketch(): void {
   const config = readConfig(process.env);
   const handle = serveStdio(() => createServer(new JiraClient(config), config.writesEnabled));
   // The SDK owns EOF teardown; close the handle on process termination signals.
-  process.once("SIGINT", () => { void handle.close(); });
-  process.once("SIGTERM", () => { void handle.close(); });
+  process.once("SIGINT", () => {
+    void handle.close();
+  });
+  process.once("SIGTERM", () => {
+    void handle.close();
+  });
 }

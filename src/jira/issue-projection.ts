@@ -1,5 +1,8 @@
-import { JiraError } from "./core.js";
-import type { ValueOmission } from "./core.js";
+import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
+import * as Option from "effect/Option";
+import * as Effect from "effect/Effect";
+import { JiraError, type ReadResult, type ValueOmission } from "./core.js";
 import {
   fieldIdSchema,
   issueIdSchema,
@@ -10,16 +13,35 @@ import {
   type ToolOutput,
   type Updated,
 } from "../schemas.js";
-import { MAX_FIELD_BYTES, array, byteLength, fitsMirroredReadResult, jsonRecord, mappedUser, optionalString, record, requiredId, requiredString } from "./response.js";
-import type { ReadResult } from "./core.js";
+import {
+  MAX_FIELD_BYTES,
+  array,
+  byteLength,
+  fitsMirroredReadResult,
+  mappedUser,
+  optionalString,
+  record,
+  requiredId,
+  requiredString,
+} from "./response.js";
 
 const defaultIssueFields = [
-  "summary", "project", "issuetype", "status", "assignee", "reporter", "priority", "labels", "created", "updated", "description",
+  "summary",
+  "project",
+  "issuetype",
+  "status",
+  "assignee",
+  "reporter",
+  "priority",
+  "labels",
+  "created",
+  "updated",
+  "description",
 ] as const;
 
 export function fieldSelection(requested: FieldId[] | undefined): { jiraFields: string[]; visibleFields: Set<string> } {
   const visible: string[] = requested === undefined ? [...defaultIssueFields] : [...requested];
-  const jiraFields = [...new Set([...visible, "updated", "issuelinks"])]
+  const jiraFields = [...new Set([...visible, "updated", "issuelinks"])];
   return { jiraFields, visibleFields: new Set(visible) };
 }
 
@@ -34,17 +56,17 @@ export function readIssueFields(
   const fields: Record<FieldId, unknown> = {};
   for (const [rawId, value] of Object.entries(rawFields)) {
     if (!visible.has(rawId)) continue;
-    const parsedId = fieldIdSchema.safeParse(rawId);
-    if (!parsedId.success) continue;
+    const parsedId = Schema.decodeUnknownResult(fieldIdSchema)(rawId);
+    if (!Result.isSuccess(parsedId)) continue;
     if (byteLength(value) > MAX_FIELD_BYTES) {
       omissions.push({
         path: `${pathPrefix}.fields.${rawId}`,
         reason: "result_limit",
-        recovery: { tool: "jira_read_issue_field", issueKey, fieldId: parsedId.data, expectedUpdated: updated },
+        recovery: { tool: "jira_read_issue_field", issueKey, fieldId: parsedId.success, expectedUpdated: updated },
       });
       continue;
     }
-    fields[parsedId.data] = value;
+    fields[parsedId.success] = value;
   }
   return fields;
 }
@@ -71,9 +93,10 @@ export function issueSummary(
   };
 }
 
-export function fitIssueResult<T extends { fields: Record<string, unknown>; key: IssueKey; updated: Updated }>(
-  result: ReadResult<T>,
-): ReadResult<T> {
+export const fitIssueResult = Effect.fnUntraced(function* <
+  T extends { fields: Record<string, unknown>; key: IssueKey; updated: Updated },
+>(result: ReadResult<T>): Effect.fn.Return<ReadResult<T>, JiraError> {
+  /* oxlint-disable oxc/no-accumulating-spread -- Preserve the caller's issue data. */
   let data = result.data;
   while (!fitsMirroredReadResult({ ...result, data })) {
     const candidates = Object.entries(data.fields)
@@ -81,35 +104,45 @@ export function fitIssueResult<T extends { fields: Record<string, unknown>; key:
       .sort((left, right) => right.size - left.size);
     const candidate = candidates[0];
     if (candidate === undefined) {
-      throw new JiraError({
-        kind: "response_too_large",
-        message: "The Jira issue exceeds the MCP response limit. Select fewer fields.",
-      });
+      return yield* Effect.fail(
+        new JiraError({
+          kind: "response_too_large",
+          message: "The Jira issue exceeds the MCP response limit. Select fewer fields.",
+        }),
+      );
     }
     const fields = { ...data.fields };
     delete fields[candidate.fieldId];
-    const parsedId = fieldIdSchema.safeParse(candidate.fieldId);
+    const parsedId = Schema.decodeUnknownResult(fieldIdSchema)(candidate.fieldId);
     const omission: ValueOmission = {
       path: `data.fields.${candidate.fieldId}`,
       reason: "result_limit",
-      recovery: parsedId.success
-        ? { tool: "jira_read_issue_field", issueKey: data.key, fieldId: parsedId.data, expectedUpdated: data.updated }
+      recovery: Result.isSuccess(parsedId)
+        ? {
+            tool: "jira_read_issue_field",
+            issueKey: data.key,
+            fieldId: parsedId.success,
+            expectedUpdated: data.updated,
+          }
         : { action: "select_fewer_fields" },
     };
     data = { ...data, fields };
     result = { ...result, omissions: [...result.omissions, omission] };
   }
+  /* oxlint-enable oxc/no-accumulating-spread */
   return { ...result, data };
-}
+});
 
-export function mapIssueLinks(value: unknown): Array<{ id: string; type: string; direction: "inward" | "outward"; otherIssue: IssueKey }> {
+export function mapIssueLinks(
+  value: unknown,
+): Array<{ id: string; type: string; direction: "inward" | "outward"; otherIssue: IssueKey }> {
   if (value === undefined || value === null) return [];
-  return array(value, "issue links").map(item => {
+  return array(value, "issue links").map((item) => {
     const link = record(item, "issue link");
     const type = record(link.type, "issue link type");
     const inward = link.inwardIssue;
     const outward = link.outwardIssue;
-    const direction = inward !== undefined ? "inward" as const : "outward" as const;
+    const direction = inward !== undefined ? ("inward" as const) : ("outward" as const);
     const other = record(inward ?? outward, "linked issue");
     return {
       id: requiredString(String(link.id ?? ""), "issue link id"),
@@ -124,8 +157,8 @@ export function mapFieldMap<T>(value: unknown, convert: (value: unknown) => T): 
   if (value === undefined || value === null) return {};
   const result: Record<FieldId, T> = {};
   for (const [rawId, item] of Object.entries(record(value, "field metadata"))) {
-    const id = fieldIdSchema.safeParse(rawId);
-    if (id.success) result[id.data] = convert(item);
+    const id = Schema.decodeUnknownResult(fieldIdSchema)(rawId);
+    if (Result.isSuccess(id)) result[id.success] = convert(item);
   }
   return result;
 }
@@ -133,7 +166,9 @@ export function mapFieldMap<T>(value: unknown, convert: (value: unknown) => T): 
 export function mapChangelog(value: unknown): {
   requested: true;
   entries: Array<{
-    id: string; created: string; author: { displayName: string; name?: string; active?: boolean } | null;
+    id: string;
+    created: string;
+    author: { displayName: string; name?: string; active?: boolean } | null;
     changes: Array<{ field: string; fieldId?: FieldId; from: string | null; to: string | null }>;
   }>;
   returnedCount: number;
@@ -144,20 +179,20 @@ export function mapChangelog(value: unknown): {
 } {
   const changelog = record(value ?? {}, "changelog");
   const histories = Array.isArray(changelog.histories) ? changelog.histories : [];
-  const entries = histories.map(item => {
+  const entries = histories.map((item) => {
     const history = record(item, "history entry");
     const rawItems = Array.isArray(history.items) ? history.items : [];
     return {
       id: requiredString(String(history.id ?? ""), "history id"),
       created: requiredString(history.created, "history created"),
       author: mappedUser(history.author),
-      changes: rawItems.map(changeValue => {
+      changes: rawItems.map((changeValue) => {
         const change = record(changeValue, "history change");
         const field = requiredString(change.field, "history field");
-        const fieldId = optionalString(change.fieldId);
+        const fieldId = Schema.decodeUnknownOption(fieldIdSchema)(change.fieldId);
         return {
           field,
-          ...(fieldId === undefined || !fieldIdSchema.safeParse(fieldId).success ? {} : { fieldId: fieldIdSchema.parse(fieldId) }),
+          ...(Option.isNone(fieldId) ? {} : { fieldId: fieldId.value }),
           from: optionalString(change.from) ?? null,
           to: optionalString(change.to) ?? null,
         };
@@ -166,9 +201,8 @@ export function mapChangelog(value: unknown): {
   });
   const startAt = typeof changelog.startAt === "number" ? changelog.startAt : undefined;
   const total = typeof changelog.total === "number" ? changelog.total : undefined;
-  const completeness = total === undefined
-    ? "unknown"
-    : (startAt ?? 0) + entries.length >= total ? "complete" : "partial";
+  const completeness =
+    total === undefined ? "unknown" : (startAt ?? 0) + entries.length >= total ? "complete" : "partial";
   return {
     requested: true,
     entries,

@@ -22,12 +22,12 @@ Some self-managed workflows accept a transition request but ignore its optional 
 
 ## Narrow tools
 
-| Tool | Purpose |
-| --- | --- |
-| `create_issue` | Create one caller-selected issue type with explicit fields. Return its saved ID, key, and browse URL. |
-| `update_issue` | Replace only the explicitly requested editable fields. Do not send unrelated values. |
-| `assign_issue` | Assign a resolved, assignable identity, or explicitly unassign. |
-| `add_comment` | Save a bounded native comment with optional real mentions and read it back. |
+| Tool               | Purpose                                                                                                                 |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------- |
+| `create_issue`     | Create one caller-selected issue type with explicit fields. Return its saved ID, key, and browse URL.                   |
+| `update_issue`     | Replace only the explicitly requested editable fields. Do not send unrelated values.                                    |
+| `assign_issue`     | Assign a resolved, assignable identity, or explicitly unassign.                                                         |
+| `add_comment`      | Save a bounded native comment with optional real mentions and read it back.                                             |
 | `transition_issue` | Execute one caller-selected available transition, with its fields and optional comment, then read the resulting status. |
 
 Use assignment for assignee changes and transitions for status changes, not ordinary field updates. Mentioning someone does not assign the issue. Native self-managed mentions use the resolved login identity in `[~username]`, not the display name. Mention lookup and assignability are separate checks.

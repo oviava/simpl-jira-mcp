@@ -17,7 +17,7 @@ function catalogKeys(source: string, declaration: string): string[] {
   const bodyStart = start + marker.length;
   const end = source.indexOf("} as const;", bodyStart);
   requireCheck(end >= 0, `${declaration} catalog end is missing`);
-  return [...source.slice(bodyStart, end).matchAll(/^  (jira_[a-z_]+):/gm)].map(match => match[1] ?? "");
+  return [...source.slice(bodyStart, end).matchAll(/^  (jira_[a-z_]+):/gm)].map((match) => match[1] ?? "");
 }
 
 const schemas = read("docs/architecture/schemas.ts");
@@ -25,9 +25,9 @@ const contracts = read("docs/architecture/contracts.ts");
 const runtimeSchemas = read("src/schemas.ts");
 const toolData = contracts.match(/export type ToolData = \{([\s\S]*?)\n\};/);
 requireCheck(toolData !== null, "ToolData declaration is missing");
-const inputs = [...schemas.matchAll(/^  (jira_[a-z_]+):/gm)].map(match => match[1]);
-const outputs = [...(toolData?.[1] ?? "").matchAll(/^  (jira_[a-z_]+):/gm)].map(match => match[1]);
-const methods = [...contracts.matchAll(/input: ToolInput<"(jira_[a-z_]+)">/g)].map(match => match[1]);
+const inputs = [...schemas.matchAll(/^  (jira_[a-z_]+):/gm)].map((match) => match[1]);
+const outputs = [...(toolData?.[1] ?? "").matchAll(/^  (jira_[a-z_]+):/gm)].map((match) => match[1]);
+const methods = [...contracts.matchAll(/input: ToolInput<"(jira_[a-z_]+)">/g)].map((match) => match[1]);
 requireCheck(inputs.length === 29 && new Set(inputs).size === 29, "Expected 29 distinct staged tool schemas");
 requireCheck(same(inputs) === same(outputs), "Input and output catalogs differ");
 requireCheck(same(inputs) === same(methods), "Client signatures and tool catalog differ");
@@ -39,16 +39,25 @@ requireCheck(same(runtimeInputs) === same(runtimeOutputs), "Runtime input and ou
 // The stdio integration tests check the public list and dispatch.
 // Issue-link writes remain outside the five-operation write implementation.
 const gatedWrites = ["jira_link_issues"];
-const stagedOnly = inputs.filter(name => !runtimeInputs.includes(name));
+const stagedOnly = inputs.filter((name) => !runtimeInputs.includes(name));
 requireCheck(same(stagedOnly) === same(gatedWrites), "Staged/runtime gaps differ from the deferred issue-link tool");
-const sourceFiles = readdirSync(sketchDir).filter(file => file.endsWith(".ts"));
+const sourceFiles = readdirSync(sketchDir).filter((file) => file.endsWith(".ts"));
 for (const file of sourceFiles) {
   const result = spawnSync(process.execPath, ["--check", resolve(sketchDir, file)], { encoding: "utf8" });
   requireCheck(result.status === 0, `Syntax check failed for ${file}: ${result.stderr}`);
 }
-const documents = ["README.md", "docs/mcp-implementation-plan.md", "docs/jira-capability-report.md",
-  "docs/mcp-architecture.md", "docs/architecture/README.md", "docs/architecture/rationale.md",
-  "docs/setup.md", "docs/how-to-use-with-codex-and-copilot.md", "docs/writes.md", "docs/write-acceptance.md"];
+const documents = [
+  "README.md",
+  "docs/mcp-implementation-plan.md",
+  "docs/jira-capability-report.md",
+  "docs/mcp-architecture.md",
+  "docs/architecture/README.md",
+  "docs/architecture/rationale.md",
+  "docs/setup.md",
+  "docs/how-to-use-with-codex-and-copilot.md",
+  "docs/writes.md",
+  "docs/write-acceptance.md",
+];
 for (const file of documents) {
   const text = read(file);
   const fences = text.match(/^```/gm) ?? [];
@@ -58,19 +67,28 @@ for (const file of documents) {
     const target = match[1];
     if (target === undefined || /^[a-z]+:|^#/.test(target)) continue;
     const path = target.split("#")[0];
-    requireCheck(path !== undefined && existsSync(resolve(dirname(resolve(root, file)), path)),
-      `Broken local link in ${file}: ${target}`);
+    requireCheck(
+      path !== undefined && existsSync(resolve(dirname(resolve(root, file)), path)),
+      `Broken local link in ${file}: ${target}`,
+    );
   }
 }
 requireCheck(!existsSync(resolve(root, "scripts/probe-jira.py")), "Retired probe still exists");
 requireCheck(!existsSync(resolve(root, "scripts/summarize-jira.py")), "Retired summarizer still exists");
 JSON.parse(read("docs/jira-discovery-evidence.json"));
-console.log(JSON.stringify({
-  syntaxChecked: sourceFiles,
-  stagedContracts: inputs.length,
-  runtimeInputSchemas: runtimeInputs.length,
-  runtimeOutputSchemas: runtimeOutputs.length,
-  unimplementedStagedTools: stagedOnly,
-  documentsChecked: documents.length,
-  investigationEvidence: "valid JSON", typeCompilation: "not verified",
-}, null, 2));
+console.log(
+  JSON.stringify(
+    {
+      syntaxChecked: sourceFiles,
+      stagedContracts: inputs.length,
+      runtimeInputSchemas: runtimeInputs.length,
+      runtimeOutputSchemas: runtimeOutputs.length,
+      unimplementedStagedTools: stagedOnly,
+      documentsChecked: documents.length,
+      investigationEvidence: "valid JSON",
+      typeCompilation: "not verified",
+    },
+    null,
+    2,
+  ),
+);

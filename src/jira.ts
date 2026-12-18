@@ -1,5 +1,6 @@
+import * as Effect from "effect/Effect";
+import { Jira, type JiraRequestError, type CallOptions, type Config, type JiraContext } from "./jira/core.js";
 import { JiraTransport } from "./jira/transport.js";
-import type { CallOptions, Config, JiraContext } from "./jira/core.js";
 import * as issues from "./jira/issues.js";
 import * as activity from "./jira/activity.js";
 import * as activityMutations from "./jira/activity-mutations.js";
@@ -8,7 +9,6 @@ import * as metadata from "./jira/metadata.js";
 import * as agile from "./jira/agile.js";
 import * as attachments from "./jira/attachments.js";
 import * as mutations from "./jira/mutations.js";
-import type { ToolInput, ToolOutput } from "./schemas.js";
 
 export { JiraError, readConfig } from "./jira/core.js";
 export type {
@@ -36,115 +36,36 @@ export class JiraClient {
     return this.#transport.writesEnabled;
   }
 
-  async getAccess(input: ToolInput<"jira_get_access">, options: CallOptions): Promise<ToolOutput<"jira_get_access">> {
-    return catalogs.getAccess(this.#transport, input, options);
+  #provide<I, O>(operation: (input: I, options: CallOptions) => Effect.Effect<O, JiraRequestError, Jira>) {
+    return (input: I, options: CallOptions) => Effect.provideService(operation(input, options), Jira, this.#transport);
   }
 
-  async listProjects(input: ToolInput<"jira_list_projects">, options: CallOptions): Promise<ToolOutput<"jira_list_projects">> {
-    return catalogs.listProjects(this.#transport, input, options);
-  }
-
-  async getProject(input: ToolInput<"jira_get_project">, options: CallOptions): Promise<ToolOutput<"jira_get_project">> {
-    return catalogs.getProject(this.#transport, input, options);
-  }
-
-  async listFields(input: ToolInput<"jira_list_fields">, options: CallOptions): Promise<ToolOutput<"jira_list_fields">> {
-    return catalogs.listFields(this.#transport, input, options);
-  }
-
-  async searchIssues(input: ToolInput<"jira_search_issues">, options: CallOptions): Promise<ToolOutput<"jira_search_issues">> {
-    return issues.searchIssues(this.#transport, input, options);
-  }
-
-  async getIssue(input: ToolInput<"jira_get_issue">, options: CallOptions): Promise<ToolOutput<"jira_get_issue">> {
-    return issues.getIssue(this.#transport, input, options);
-  }
-
-  async listComments(input: ToolInput<"jira_list_comments">, options: CallOptions): Promise<ToolOutput<"jira_list_comments">> {
-    return activity.listComments(this.#transport, input, options);
-  }
-
-  async readComment(input: ToolInput<"jira_read_comment">, options: CallOptions): Promise<ToolOutput<"jira_read_comment">> {
-    return activity.readComment(this.#transport, input, options);
-  }
-
-  async listRemoteLinks(input: ToolInput<"jira_list_remote_links">, options: CallOptions): Promise<ToolOutput<"jira_list_remote_links">> {
-    return issues.listRemoteLinks(this.#transport, input, options);
-  }
-
-  async listTransitions(input: ToolInput<"jira_list_transitions">, options: CallOptions): Promise<ToolOutput<"jira_list_transitions">> {
-    return metadata.listTransitions(this.#transport, input, options);
-  }
-
-  async readIssueField(input: ToolInput<"jira_read_issue_field">, options: CallOptions): Promise<ToolOutput<"jira_read_issue_field">> {
-    return issues.readIssueField(this.#transport, input, options);
-  }
-
-  async listBoards(input: ToolInput<"jira_list_boards">, options: CallOptions): Promise<ToolOutput<"jira_list_boards">> {
-    return agile.listBoards(this.#transport, input, options);
-  }
-
-  async getBoard(input: ToolInput<"jira_get_board">, options: CallOptions): Promise<ToolOutput<"jira_get_board">> {
-    return agile.getBoard(this.#transport, input, options);
-  }
-
-  async listBoardIssues(input: ToolInput<"jira_list_board_issues">, options: CallOptions): Promise<ToolOutput<"jira_list_board_issues">> {
-    return agile.listBoardIssues(this.#transport, input, options);
-  }
-
-  async listSprints(input: ToolInput<"jira_list_sprints">, options: CallOptions): Promise<ToolOutput<"jira_list_sprints">> {
-    return agile.listSprints(this.#transport, input, options);
-  }
-
-  async getCreateMetadata(input: ToolInput<"jira_get_create_metadata">, options: CallOptions): Promise<ToolOutput<"jira_get_create_metadata">> {
-    return metadata.getCreateMetadata(this.#transport, input, options);
-  }
-
-  async getEditMetadata(input: ToolInput<"jira_get_edit_metadata">, options: CallOptions): Promise<ToolOutput<"jira_get_edit_metadata">> {
-    return metadata.getEditMetadata(this.#transport, input, options);
-  }
-
-  async findAssignableUsers(input: ToolInput<"jira_find_assignable_users">, options: CallOptions): Promise<ToolOutput<"jira_find_assignable_users">> {
-    return catalogs.findAssignableUsers(this.#transport, input, options);
-  }
-
-  async listWorklogs(input: ToolInput<"jira_list_worklogs">, options: CallOptions): Promise<ToolOutput<"jira_list_worklogs">> {
-    return activity.listWorklogs(this.#transport, input, options);
-  }
-
-  async listFavouriteFilters(input: ToolInput<"jira_list_favourite_filters">, options: CallOptions): Promise<ToolOutput<"jira_list_favourite_filters">> {
-    return catalogs.listFavouriteFilters(this.#transport, input, options);
-  }
-
-  async listDashboards(input: ToolInput<"jira_list_dashboards">, options: CallOptions): Promise<ToolOutput<"jira_list_dashboards">> {
-    return catalogs.listDashboards(this.#transport, input, options);
-  }
-
-  async listAttachments(input: ToolInput<"jira_list_attachments">, options: CallOptions): Promise<ToolOutput<"jira_list_attachments">> {
-    return attachments.listAttachments(this.#transport, input, options);
-  }
-
-  async readAttachment(input: ToolInput<"jira_read_attachment">, options: CallOptions): Promise<ToolOutput<"jira_read_attachment">> {
-    return attachments.readAttachment(this.#transport, input, options);
-  }
-
-  async createIssue(input: ToolInput<"jira_create_issue">, options: CallOptions): Promise<ToolOutput<"jira_create_issue">> {
-    return mutations.createIssue(this.#transport, input, options);
-  }
-
-  async updateIssue(input: ToolInput<"jira_update_issue">, options: CallOptions): Promise<ToolOutput<"jira_update_issue">> {
-    return mutations.updateIssue(this.#transport, input, options);
-  }
-
-  async assignIssue(input: ToolInput<"jira_assign_issue">, options: CallOptions): Promise<ToolOutput<"jira_assign_issue">> {
-    return mutations.assignIssue(this.#transport, input, options);
-  }
-
-  async addComment(input: ToolInput<"jira_add_comment">, options: CallOptions): Promise<ToolOutput<"jira_add_comment">> {
-    return activityMutations.addComment(this.#transport, input, options);
-  }
-
-  async transitionIssue(input: ToolInput<"jira_transition_issue">, options: CallOptions): Promise<ToolOutput<"jira_transition_issue">> {
-    return activityMutations.transitionIssue(this.#transport, input, options);
-  }
+  readonly getAccess = this.#provide(catalogs.getAccess);
+  readonly listProjects = this.#provide(catalogs.listProjects);
+  readonly getProject = this.#provide(catalogs.getProject);
+  readonly listFields = this.#provide(catalogs.listFields);
+  readonly searchIssues = this.#provide(issues.searchIssues);
+  readonly getIssue = this.#provide(issues.getIssue);
+  readonly listComments = this.#provide(activity.listComments);
+  readonly readComment = this.#provide(activity.readComment);
+  readonly listRemoteLinks = this.#provide(issues.listRemoteLinks);
+  readonly listTransitions = this.#provide(metadata.listTransitions);
+  readonly readIssueField = this.#provide(issues.readIssueField);
+  readonly listBoards = this.#provide(agile.listBoards);
+  readonly getBoard = this.#provide(agile.getBoard);
+  readonly listBoardIssues = this.#provide(agile.listBoardIssues);
+  readonly listSprints = this.#provide(agile.listSprints);
+  readonly getCreateMetadata = this.#provide(metadata.getCreateMetadata);
+  readonly getEditMetadata = this.#provide(metadata.getEditMetadata);
+  readonly findAssignableUsers = this.#provide(catalogs.findAssignableUsers);
+  readonly listWorklogs = this.#provide(activity.listWorklogs);
+  readonly listFavouriteFilters = this.#provide(catalogs.listFavouriteFilters);
+  readonly listDashboards = this.#provide(catalogs.listDashboards);
+  readonly listAttachments = this.#provide(attachments.listAttachments);
+  readonly readAttachment = this.#provide(attachments.readAttachment);
+  readonly createIssue = this.#provide(mutations.createIssue);
+  readonly updateIssue = this.#provide(mutations.updateIssue);
+  readonly assignIssue = this.#provide(mutations.assignIssue);
+  readonly addComment = this.#provide(activityMutations.addComment);
+  readonly transitionIssue = this.#provide(activityMutations.transitionIssue);
 }

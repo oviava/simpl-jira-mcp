@@ -66,14 +66,14 @@ Pass one quoted query argument after the script path to narrow a launch further.
 node dist/index.js '?read_only=true&toolsets=issues,activity'
 ```
 
-| Toolset | Workflows |
-| --- | --- |
-| `issues` | JQL search, issue details, issue field recovery |
-| `activity` | Comments, worklogs, remote links, attachment metadata, comment recovery |
-| `catalogs` | Access checks, projects, fields, favourite filters, dashboards |
-| `agile` | Boards, board issues, sprints |
-| `issue_metadata` | Create and edit metadata, assignable users, available transitions |
-| `writes` | Create, update, assign, comment, transition |
+| Toolset          | Workflows                                                               |
+| ---------------- | ----------------------------------------------------------------------- |
+| `issues`         | JQL search, issue details, issue field recovery                         |
+| `activity`       | Comments, worklogs, remote links, attachment metadata, comment recovery |
+| `catalogs`       | Access checks, projects, fields, favourite filters, dashboards          |
+| `agile`          | Boards, board issues, sprints                                           |
+| `issue_metadata` | Create and edit metadata, assignable users, available transitions       |
+| `writes`         | Create, update, assign, comment, transition                             |
 
 The query intersects the configured allowlists and write opt-in. `read_only=false` leaves those settings in force. Unknown tool or toolset names and invalid query settings fail startup. Both discovery and dispatch use the resulting tool list.
 

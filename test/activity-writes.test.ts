@@ -1,7 +1,10 @@
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { JiraClient, JiraError, readConfig } from "../src/jira.js";
-import { inputSchemas } from "../src/schemas.js";
+import { inputSchemas, toolInputParseOptions } from "../src/schemas.js";
 
 type FetchHandler = (url: URL, init: RequestInit) => Promise<Response>;
 
@@ -11,7 +14,9 @@ function replaceFetch(handler: FetchHandler): () => void {
     const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     return handler(new URL(rawUrl), init);
   };
-  return () => { globalThis.fetch = original; };
+  return () => {
+    globalThis.fetch = original;
+  };
 }
 
 function json(body: unknown, status = 200): Response {
@@ -22,11 +27,13 @@ function json(body: unknown, status = 200): Response {
 }
 
 function client(writesEnabled = true): JiraClient {
-  return new JiraClient(readConfig({
-    JIRA_URL: "https://jira.example.com/jira",
-    JIRA_KEY: "unit-test-token",
-    ...(writesEnabled ? { JIRA_ENABLE_WRITES: "true" } : {}),
-  }));
+  return new JiraClient(
+    readConfig({
+      JIRA_URL: "https://jira.example.com/jira",
+      JIRA_KEY: "unit-test-token",
+      ...(writesEnabled ? { JIRA_ENABLE_WRITES: "true" } : {}),
+    }),
+  );
 }
 
 const options = { signal: new AbortController().signal };
@@ -61,19 +68,22 @@ function transitionFields(overrides: Record<string, unknown> = {}): Record<strin
 
 function transitions(fields: Record<string, unknown> = transitionFields()): unknown {
   return {
-    transitions: [{
-      id: "31",
-      name: "Caller selected transition",
-      to: { id: "5", name: "Selected destination" },
-      fields,
-    }],
+    transitions: [
+      {
+        id: "31",
+        name: "Caller selected transition",
+        to: { id: "5", name: "Selected destination" },
+        fields,
+      },
+    ],
   };
 }
 
-function transitionInput(
-  overrides: Record<string, unknown> = {},
-): ReturnType<typeof inputSchemas.jira_transition_issue.parse> {
-  return inputSchemas.jira_transition_issue.parse({
+function transitionInput(overrides: Record<string, unknown> = {}): typeof inputSchemas.jira_transition_issue.Type {
+  return Schema.decodeUnknownSync(
+    inputSchemas.jira_transition_issue,
+    toolInputParseOptions,
+  )({
     issueKey,
     expectedUpdated: oldUpdated,
     transitionId: "31",
@@ -83,38 +93,97 @@ function transitionInput(
 }
 
 test("activity write inputs are bounded and transition fields default to an empty record", () => {
-  assert.deepEqual(inputSchemas.jira_transition_issue.parse({
+  assert.deepEqual(
+    Schema.decodeUnknownSync(
+      inputSchemas.jira_transition_issue,
+      toolInputParseOptions,
+    )({
+      issueKey,
+      expectedUpdated: oldUpdated,
+      transitionId: "31",
+    }).fields,
+    {},
+  );
+  assert.equal(
+    Option.isSome(
+      Schema.decodeUnknownOption(
+        inputSchemas.jira_add_comment,
+        toolInputParseOptions,
+      )({
+        issueKey,
+        body: "Please review",
+        mentions: [{ name: "invalid]\n[~other" }],
+      }),
+    ),
+    false,
+  );
+  assert.equal(
+    Option.isSome(
+      Schema.decodeUnknownOption(
+        inputSchemas.jira_transition_issue,
+        toolInputParseOptions,
+      )({
+        issueKey,
+        expectedUpdated: oldUpdated,
+        transitionId: "31",
+        fields: { status: { id: "5" } },
+      }),
+    ),
+    false,
+  );
+  assert.equal(
+    Option.isSome(
+      Schema.decodeUnknownOption(
+        inputSchemas.jira_transition_issue,
+        toolInputParseOptions,
+      )({
+        issueKey,
+        expectedUpdated: oldUpdated,
+        transitionId: "31",
+        fields: { assignee: { name: "native-user" } },
+      }),
+    ),
+    false,
+  );
+  assert.equal(
+    Option.isSome(
+      Schema.decodeUnknownOption(
+        inputSchemas.jira_transition_issue,
+        toolInputParseOptions,
+      )({
+        issueKey,
+        expectedUpdated: oldUpdated,
+        transitionId: "31",
+        fields: { comment: { body: "Reserved field" } },
+      }),
+    ),
+    false,
+  );
+  assert.equal(
+    Option.isSome(
+      Schema.decodeUnknownOption(
+        inputSchemas.jira_add_comment,
+        toolInputParseOptions,
+      )({
+        issueKey,
+        body: "x".repeat(8193),
+      }),
+    ),
+    false,
+  );
+});
+
+test("mutation schemas keep nested JSON values and strip prototype keys", () => {
+  const input = {
     issueKey,
     expectedUpdated: oldUpdated,
     transitionId: "31",
-  }).fields, {});
-  assert.equal(inputSchemas.jira_add_comment.safeParse({
-    issueKey,
-    body: "Please review",
-    mentions: [{ name: "invalid]\n[~other" }],
-  }).success, false);
-  assert.equal(inputSchemas.jira_transition_issue.safeParse({
-    issueKey,
-    expectedUpdated: oldUpdated,
-    transitionId: "31",
-    fields: { status: { id: "5" } },
-  }).success, false);
-  assert.equal(inputSchemas.jira_transition_issue.safeParse({
-    issueKey,
-    expectedUpdated: oldUpdated,
-    transitionId: "31",
-    fields: { assignee: { name: "native-user" } },
-  }).success, false);
-  assert.equal(inputSchemas.jira_transition_issue.safeParse({
-    issueKey,
-    expectedUpdated: oldUpdated,
-    transitionId: "31",
-    fields: { comment: { body: "Reserved field" } },
-  }).success, false);
-  assert.equal(inputSchemas.jira_add_comment.safeParse({
-    issueKey,
-    body: "x".repeat(8193),
-  }).success, false);
+    fields: JSON.parse('{"__proto__":{},"customfield_90001":{"__proto__":{},"value":[null,1,"text"]}}'),
+  };
+  const decode = Schema.decodeUnknownSync(inputSchemas.jira_transition_issue, toolInputParseOptions);
+  assert.deepEqual(decode(input).fields, { customfield_90001: { value: [null, 1, "text"] } });
+  assert.throws(() => decode({ ...input, comment: { body: "A comment", extra: true } }));
+  assert.throws(() => decode({ ...input, fields: { "invalid-field": 1 } }));
 });
 
 test("disabled activity writes fail before any Jira request", async () => {
@@ -125,15 +194,18 @@ test("disabled activity writes fail before any Jira request", async () => {
   });
   try {
     const disabled = client(false);
-    const comment = inputSchemas.jira_add_comment.parse({ issueKey, body: "No request" });
+    const comment = Schema.decodeUnknownSync(
+      inputSchemas.jira_add_comment,
+      toolInputParseOptions,
+    )({ issueKey, body: "No request" });
     const transition = transitionInput();
     await assert.rejects(
-      disabled.addComment(comment, options),
-      error => error instanceof JiraError && error.failure.kind === "writes_disabled",
+      Effect.runPromise(disabled.addComment(comment, options)),
+      (error) => error instanceof JiraError && error.failure.kind === "writes_disabled",
     );
     await assert.rejects(
-      disabled.transitionIssue(transition, options),
-      error => error instanceof JiraError && error.failure.kind === "writes_disabled",
+      Effect.runPromise(disabled.transitionIssue(transition, options)),
+      (error) => error instanceof JiraError && error.failure.kind === "writes_disabled",
     );
     assert.equal(fetchCount, 0);
   } finally {
@@ -157,10 +229,18 @@ test("comment mentions resolve exact native identities without assignability and
     }
     if (url.pathname === `/jira/rest/api/2/issue/${issueKey}/comment` && init.method === "POST") {
       commentPost = JSON.parse(String(init.body)) as Record<string, unknown>;
-      return json({ id: "903", body, created: "2026-10-02T09:14:30.000+0000", updated: "2026-10-02T09:14:30.000+0000" }, 201);
+      return json(
+        { id: "903", body, created: "2026-10-02T09:14:30.000+0000", updated: "2026-10-02T09:14:30.000+0000" },
+        201,
+      );
     }
     if (url.pathname === `/jira/rest/api/2/issue/${issueKey}/comment/903`) {
-      return json({ id: "903", body, created: "2026-10-02T09:14:30.000+0000", updated: "2026-10-02T09:14:30.000+0000" });
+      return json({
+        id: "903",
+        body,
+        created: "2026-10-02T09:14:30.000+0000",
+        updated: "2026-10-02T09:14:30.000+0000",
+      });
     }
     if (url.pathname === `/jira/rest/api/2/issue/${issueKey}`) {
       issueReads += 1;
@@ -169,11 +249,19 @@ test("comment mentions resolve exact native identities without assignability and
     return json({ errorMessages: ["unexpected request"] }, 404);
   });
   try {
-    const result = await client().addComment(inputSchemas.jira_add_comment.parse({
-      issueKey,
-      body: "Please review this change.",
-      mentions: [{ name: "native-user/7" }],
-    }), options);
+    const result = await Effect.runPromise(
+      client().addComment(
+        Schema.decodeUnknownSync(
+          inputSchemas.jira_add_comment,
+          toolInputParseOptions,
+        )({
+          issueKey,
+          body: "Please review this change.",
+          mentions: [{ name: "native-user/7" }],
+        }),
+        options,
+      ),
+    );
     assert.equal(assignabilityLookups, 0);
     assert.deepEqual(commentPost, { body });
     assert.equal(result.data.operation, "add_comment");
@@ -210,23 +298,39 @@ test("inactive mention identities and combined comment byte limits prevent a com
   });
   try {
     await assert.rejects(
-      client().addComment(inputSchemas.jira_add_comment.parse({
-        issueKey,
-        body: "Please review",
-        mentions: [{ name: "native-user" }],
-      }), options),
-      error => error instanceof JiraError && error.failure.kind === "field_validation",
+      Effect.runPromise(
+        client().addComment(
+          Schema.decodeUnknownSync(
+            inputSchemas.jira_add_comment,
+            toolInputParseOptions,
+          )({
+            issueKey,
+            body: "Please review",
+            mentions: [{ name: "native-user" }],
+          }),
+          options,
+        ),
+      ),
+      (error) => error instanceof JiraError && error.failure.kind === "field_validation",
     );
     assert.equal(postCount, 0);
 
     await assert.rejects(
-      client().addComment(inputSchemas.jira_add_comment.parse({
-        issueKey,
-        body: "x".repeat(8190),
-        mentions: [{ name: "native-user" }],
-      }), options),
-      error => error instanceof JiraError && error.failure.kind === "invalid_input"
-        && error.failure.message.includes("8 KiB"),
+      Effect.runPromise(
+        client().addComment(
+          Schema.decodeUnknownSync(
+            inputSchemas.jira_add_comment,
+            toolInputParseOptions,
+          )({
+            issueKey,
+            body: "x".repeat(8190),
+            mentions: [{ name: "native-user" }],
+          }),
+          options,
+        ),
+      ),
+      (error) =>
+        error instanceof JiraError && error.failure.kind === "invalid_input" && error.failure.message.includes("8 KiB"),
     );
     assert.equal(postCount, 0);
     assert.equal(requestCount, 2);
@@ -249,10 +353,18 @@ test("a comment readback failure preserves its returned id and link as unknown",
     return json({});
   });
   try {
-    const result = await client().addComment(inputSchemas.jira_add_comment.parse({
-      issueKey,
-      body: "Saved text",
-    }), options);
+    const result = await Effect.runPromise(
+      client().addComment(
+        Schema.decodeUnknownSync(
+          inputSchemas.jira_add_comment,
+          toolInputParseOptions,
+        )({
+          issueKey,
+          body: "Saved text",
+        }),
+        options,
+      ),
+    );
     assert.equal(result.data.outcome, "unknown");
     assert.equal(result.data.comment?.id, "904");
     assert.equal(result.data.comment?.url.includes("focusedCommentId=904"), true);
@@ -264,7 +376,7 @@ test("a comment readback failure preserves its returned id and link as unknown",
 
 test("a comment body change on readback remains unknown while retaining the returned id", async () => {
   let issueReads = 0;
-  const restore = replaceFetch(async url => {
+  const restore = replaceFetch(async (url) => {
     if (url.pathname === `/jira/rest/api/2/issue/${issueKey}/comment`) {
       return json({ id: "907", body: "Submitted text" }, 201);
     }
@@ -278,10 +390,18 @@ test("a comment body change on readback remains unknown while retaining the retu
     return json({});
   });
   try {
-    const result = await client().addComment(inputSchemas.jira_add_comment.parse({
-      issueKey,
-      body: "Submitted text",
-    }), options);
+    const result = await Effect.runPromise(
+      client().addComment(
+        Schema.decodeUnknownSync(
+          inputSchemas.jira_add_comment,
+          toolInputParseOptions,
+        )({
+          issueKey,
+          body: "Submitted text",
+        }),
+        options,
+      ),
+    );
     assert.equal(result.data.outcome, "unknown");
     assert.equal(result.data.comment?.id, "907");
     assert.equal(result.data.comment?.body, "Different saved text");
@@ -291,13 +411,15 @@ test("a comment body change on readback remains unknown while retaining the retu
 });
 
 test("a lost comment POST is unknown, is not resent, and can be reconciled with a later comment page", async () => {
-  let comments = [{
-    id: "905",
-    body: "Submitted once",
-    author: { name: "test.user", displayName: "Test User" },
-    created: "2026-10-02T09:14:30.000+0000",
-    updated: "2026-10-02T09:14:30.000+0000",
-  }];
+  let comments = [
+    {
+      id: "905",
+      body: "Submitted once",
+      author: { name: "test.user", displayName: "Test User" },
+      created: "2026-10-02T09:14:30.000+0000",
+      updated: "2026-10-02T09:14:30.000+0000",
+    },
+  ];
   let postCount = 0;
   let issueReads = 0;
   const restore = replaceFetch(async (url, init) => {
@@ -330,19 +452,35 @@ test("a lost comment POST is unknown, is not resent, and can be reconciled with 
   });
   try {
     const jira = client();
-    const result = await jira.addComment(inputSchemas.jira_add_comment.parse({
-      issueKey,
-      body: "Submitted once",
-    }), options);
+    const result = await Effect.runPromise(
+      jira.addComment(
+        Schema.decodeUnknownSync(
+          inputSchemas.jira_add_comment,
+          toolInputParseOptions,
+        )({
+          issueKey,
+          body: "Submitted once",
+        }),
+        options,
+      ),
+    );
     assert.equal(result.data.outcome, "unknown");
     assert.equal(result.data.comment, undefined);
     assert.deepEqual(result.data.reconciliation, { action: "list_comments", issueKey });
     assert.equal(postCount, 1);
-    const page = await jira.listComments(inputSchemas.jira_list_comments.parse({
-      issueKey,
-      startAt: 1,
-      maxResults: 1,
-    }), options);
+    const page = await Effect.runPromise(
+      jira.listComments(
+        Schema.decodeUnknownSync(
+          inputSchemas.jira_list_comments,
+          toolInputParseOptions,
+        )({
+          issueKey,
+          startAt: 1,
+          maxResults: 1,
+        }),
+        options,
+      ),
+    );
     assert.equal(page.data.items[0]?.id, "906");
     assert.equal(page.data.items[0]?.body, "Submitted once");
     assert.equal(postCount, 1);
@@ -372,13 +510,18 @@ test("transition uses raw current metadata, one selected ID, and a natively enco
     }
     if (url.pathname === `/jira/rest/api/2/issue/${issueKey}` && init.method === "GET") {
       issueReads += 1;
-      return json(issueSnapshot(
-        transitionPosted && issueReads > 2 ? newUpdated : oldUpdated,
-        transitionPosted && issueReads > 2 ? "5" : "3",
-        { customfield_90001: transitionPosted && issueReads > 2
-          ? { id: "701", value: "Current option", self: "https://jira.example.com/option/701" }
-          : { id: "700" } },
-      ));
+      return json(
+        issueSnapshot(
+          transitionPosted && issueReads > 2 ? newUpdated : oldUpdated,
+          transitionPosted && issueReads > 2 ? "5" : "3",
+          {
+            customfield_90001:
+              transitionPosted && issueReads > 2
+                ? { id: "701", value: "Current option", self: "https://jira.example.com/option/701" }
+                : { id: "700" },
+          },
+        ),
+      );
     }
     if (url.pathname === `/jira/rest/api/2/issue/${issueKey}/transitions` && init.method === "POST") {
       const request = JSON.parse(String(init.body)) as Record<string, unknown>;
@@ -398,9 +541,14 @@ test("transition uses raw current metadata, one selected ID, and a natively enco
     return json({ errorMessages: ["unexpected request"] }, 404);
   });
   try {
-    const result = await client().transitionIssue(transitionInput({
-      comment: { body: commentBody },
-    }), options);
+    const result = await Effect.runPromise(
+      client().transitionIssue(
+        transitionInput({
+          comment: { body: commentBody },
+        }),
+        options,
+      ),
+    );
     assert.equal(seen[0]?.startsWith(`GET /jira/rest/api/2/issue/${issueKey}/transitions?`), true);
     assert.equal(result.data.outcome, "confirmed", JSON.stringify(result.data));
     assert.equal(result.data.operation, "transition_issue");
@@ -409,7 +557,10 @@ test("transition uses raw current metadata, one selected ID, and a natively enco
     assert.equal(result.data.after?.status?.id, "5");
     assert.deepEqual(result.data.changedFields, ["status", "customfield_90001", "comment"]);
     assert.equal(result.data.comment?.id, "911");
-    assert.equal(seen.filter(item => item.startsWith(`POST /jira/rest/api/2/issue/${issueKey}/transitions`)).length, 1);
+    assert.equal(
+      seen.filter((item) => item.startsWith(`POST /jira/rest/api/2/issue/${issueKey}/transitions`)).length,
+      1,
+    );
   } finally {
     restore();
   }
@@ -426,11 +577,11 @@ test("a transition with the destination but mismatched requested fields remains 
     if (url.pathname === `/jira/rest/api/2/issue/${issueKey}`) {
       issueReads += 1;
       const after = posted && issueReads > 2;
-      return json(issueSnapshot(
-        after ? newUpdated : oldUpdated,
-        after ? "5" : "3",
-        { customfield_90001: { id: after ? "700" : "699" } },
-      ));
+      return json(
+        issueSnapshot(after ? newUpdated : oldUpdated, after ? "5" : "3", {
+          customfield_90001: { id: after ? "700" : "699" },
+        }),
+      );
     }
     if (url.pathname === `/jira/rest/api/2/issue/${issueKey}/transitions` && init.method === "POST") {
       postCount += 1;
@@ -440,12 +591,13 @@ test("a transition with the destination but mismatched requested fields remains 
     return json({});
   });
   try {
-    const result = await client().transitionIssue(transitionInput(), options);
+    const result = await Effect.runPromise(client().transitionIssue(transitionInput(), options));
     assert.equal(postCount, 1);
     assert.equal(result.data.outcome, "unknown");
     assert.equal(result.data.after?.status?.id, "5");
-    const observedField = Object.entries(result.data.after?.fields ?? {})
-      .find(([id]) => id === "customfield_90001")?.[1] as { id?: string } | undefined;
+    const observedField = Object.entries(result.data.after?.fields ?? {}).find(
+      ([id]) => id === "customfield_90001",
+    )?.[1] as { id?: string } | undefined;
     assert.equal(observedField?.id, "700");
     assert.match(result.data.message ?? "", /requested transition fields could not be confirmed/);
     assert.deepEqual(result.data.reconciliation, { action: "read_issue", issueKey });
@@ -483,10 +635,15 @@ test("a uniquely observed transition comment retains its id and link when direct
     return json({});
   });
   try {
-    const result = await client().transitionIssue(transitionInput({
-      fields: {},
-      comment: { body },
-    }), options);
+    const result = await Effect.runPromise(
+      client().transitionIssue(
+        transitionInput({
+          fields: {},
+          comment: { body },
+        }),
+        options,
+      ),
+    );
     assert.equal(result.data.outcome, "unknown");
     assert.equal(result.data.after?.status?.id, "5");
     assert.equal(result.data.comment?.id, "941");
@@ -508,9 +665,11 @@ test("required transition fields may use existing values but missing or disallow
     }
     if (url.pathname === `/jira/rest/api/2/issue/${issueKey}`) {
       issueReads += 1;
-      return json(issueSnapshot(oldUpdated, issueReads > 2 ? "5" : "3", {
-        customfield_90001: { id: "701" },
-      }));
+      return json(
+        issueSnapshot(oldUpdated, issueReads > 2 ? "5" : "3", {
+          customfield_90001: { id: "701" },
+        }),
+      );
     }
     if (url.pathname === `/jira/rest/api/2/issue/${issueKey}/transitions` && init.method === "POST") {
       postCount += 1;
@@ -521,7 +680,7 @@ test("required transition fields may use existing values but missing or disallow
     return json({});
   });
   try {
-    const result = await client().transitionIssue(transitionInput({ fields: {} }), options);
+    const result = await Effect.runPromise(client().transitionIssue(transitionInput({ fields: {} }), options));
     assert.equal(result.data.outcome, "confirmed");
     assert.equal(postCount, 1);
   } finally {
@@ -545,19 +704,28 @@ test("required transition fields may use existing values but missing or disallow
   });
   try {
     await assert.rejects(
-      client().transitionIssue(transitionInput({
-        fields: { customfield_90001: { id: "not-current" } },
-      }), options),
-      error => error instanceof JiraError && error.failure.kind === "field_validation"
-        && error.failure.source === "local_preflight",
+      Effect.runPromise(
+        client().transitionIssue(
+          transitionInput({
+            fields: { customfield_90001: { id: "not-current" } },
+          }),
+          options,
+        ),
+      ),
+      (error) =>
+        error instanceof JiraError &&
+        error.failure.kind === "field_validation" &&
+        error.failure.source === "local_preflight",
     );
     assert.equal(invalidPostCount, 0);
 
     existingValue = null;
     await assert.rejects(
-      client().transitionIssue(transitionInput({ fields: {} }), options),
-      error => error instanceof JiraError && error.failure.kind === "field_validation"
-        && error.failure.source === "local_preflight",
+      Effect.runPromise(client().transitionIssue(transitionInput({ fields: {} }), options)),
+      (error) =>
+        error instanceof JiraError &&
+        error.failure.kind === "field_validation" &&
+        error.failure.source === "local_preflight",
     );
     assert.equal(invalidPostCount, 0);
   } finally {
@@ -583,13 +751,13 @@ test("unavailable transitions and stale revisions send no mutation", async () =>
   });
   try {
     await assert.rejects(
-      client().transitionIssue(transitionInput(), options),
-      error => error instanceof JiraError && error.failure.kind === "transition_unavailable",
+      Effect.runPromise(client().transitionIssue(transitionInput(), options)),
+      (error) => error instanceof JiraError && error.failure.kind === "transition_unavailable",
     );
     transitionsAvailable = true;
     await assert.rejects(
-      client().transitionIssue(transitionInput(), options),
-      error => error instanceof JiraError && error.failure.kind === "conflict",
+      Effect.runPromise(client().transitionIssue(transitionInput(), options)),
+      (error) => error instanceof JiraError && error.failure.kind === "conflict",
     );
     assert.equal(postCount, 0);
   } finally {
@@ -606,9 +774,11 @@ test("the immediate pre-transition revision recheck blocks a newly stale request
     }
     if (url.pathname === `/jira/rest/api/2/issue/${issueKey}`) {
       issueReads += 1;
-      return json(issueSnapshot(issueReads === 1 ? oldUpdated : newUpdated, "3", {
-        customfield_90001: { id: "700" },
-      }));
+      return json(
+        issueSnapshot(issueReads === 1 ? oldUpdated : newUpdated, "3", {
+          customfield_90001: { id: "700" },
+        }),
+      );
     }
     if (url.pathname === `/jira/rest/api/2/issue/${issueKey}/transitions` && init.method === "POST") {
       postCount += 1;
@@ -618,8 +788,8 @@ test("the immediate pre-transition revision recheck blocks a newly stale request
   });
   try {
     await assert.rejects(
-      client().transitionIssue(transitionInput(), options),
-      error => error instanceof JiraError && error.failure.kind === "conflict",
+      Effect.runPromise(client().transitionIssue(transitionInput(), options)),
+      (error) => error instanceof JiraError && error.failure.kind === "conflict",
     );
     assert.equal(issueReads, 2);
     assert.equal(postCount, 0);
@@ -630,7 +800,6 @@ test("the immediate pre-transition revision recheck blocks a newly stale request
 
 test("server transition validators remain visible when optional comment metadata is absent", async () => {
   let postCount = 0;
-  let issueReads = 0;
   const restore = replaceFetch(async (url, init) => {
     if (url.pathname === `/jira/rest/api/2/issue/${issueKey}/transitions` && init.method === "GET") {
       return json(transitions({}));
@@ -639,29 +808,37 @@ test("server transition validators remain visible when optional comment metadata
       return json({ startAt: 0, total: 0, comments: [] });
     }
     if (url.pathname === `/jira/rest/api/2/issue/${issueKey}`) {
-      issueReads += 1;
       return json(issueSnapshot(oldUpdated, "3"));
     }
     if (url.pathname === `/jira/rest/api/2/issue/${issueKey}/transitions` && init.method === "POST") {
       postCount += 1;
-      return json({
-        errorMessages: ["Add a comment to explain this transition."],
-        errors: { comment: "A comment is required." },
-      }, 400);
+      return json(
+        {
+          errorMessages: ["Add a comment to explain this transition."],
+          errors: { comment: "A comment is required." },
+        },
+        400,
+      );
     }
     return json({});
   });
   try {
     await assert.rejects(
-      client().transitionIssue(transitionInput({
-        fields: {},
-        comment: { body: "Transition note" },
-      }), options),
-      error => error instanceof JiraError
-        && error.failure.kind === "field_validation"
-        && error.failure.source === "server"
-        && error.failure.fieldErrors?.comment === "A comment is required."
-        && error.failure.messages?.[0] === "Add a comment to explain this transition.",
+      Effect.runPromise(
+        client().transitionIssue(
+          transitionInput({
+            fields: {},
+            comment: { body: "Transition note" },
+          }),
+          options,
+        ),
+      ),
+      (error) =>
+        error instanceof JiraError &&
+        error.failure.kind === "field_validation" &&
+        error.failure.source === "server" &&
+        error.failure.fieldErrors?.comment === "A comment is required." &&
+        error.failure.messages?.[0] === "Add a comment to explain this transition.",
     );
     assert.equal(postCount, 1);
   } finally {
@@ -688,11 +865,11 @@ test("required comment metadata is satisfied only by this request's optional com
     if (url.pathname === `/jira/rest/api/2/issue/${issueKey}`) {
       issueReads += 1;
       const issueComments = comments.map(({ id, body }) => ({ id, body }));
-      return json(issueSnapshot(
-        posted && issueReads > 2 ? newUpdated : oldUpdated,
-        posted && issueReads > 2 ? "5" : "3",
-        { comment: { comments: issueComments, maxResults: issueComments.length, total: issueComments.length } },
-      ));
+      return json(
+        issueSnapshot(posted && issueReads > 2 ? newUpdated : oldUpdated, posted && issueReads > 2 ? "5" : "3", {
+          comment: { comments: issueComments, maxResults: issueComments.length, total: issueComments.length },
+        }),
+      );
     }
     if (url.pathname === `/jira/rest/api/2/issue/${issueKey}/transitions` && init.method === "POST") {
       const request = JSON.parse(String(init.body)) as Record<string, unknown>;
@@ -710,10 +887,15 @@ test("required comment metadata is satisfied only by this request's optional com
     return json({});
   });
   try {
-    const result = await client().transitionIssue(transitionInput({
-      fields: {},
-      comment: { body: commentBody },
-    }), options);
+    const result = await Effect.runPromise(
+      client().transitionIssue(
+        transitionInput({
+          fields: {},
+          comment: { body: commentBody },
+        }),
+        options,
+      ),
+    );
     assert.equal(result.data.outcome, "confirmed");
     assert.equal(result.data.comment?.id, "931");
     assert.equal(posted, true);
@@ -729,9 +911,11 @@ test("required comment metadata is satisfied only by this request's optional com
     }
     if (url.pathname === `/jira/rest/api/2/issue/${issueKey}`) {
       issueReadsWithoutComment += 1;
-      return json(issueSnapshot(oldUpdated, "3", {
-        comment: { comments: [{ id: "932", body: "Old issue comment" }], maxResults: 1, total: 1 },
-      }));
+      return json(
+        issueSnapshot(oldUpdated, "3", {
+          comment: { comments: [{ id: "932", body: "Old issue comment" }], maxResults: 1, total: 1 },
+        }),
+      );
     }
     if (url.pathname === `/jira/rest/api/2/issue/${issueKey}/transitions` && init.method === "POST") {
       postCount += 1;
@@ -741,11 +925,12 @@ test("required comment metadata is satisfied only by this request's optional com
   });
   try {
     await assert.rejects(
-      client().transitionIssue(transitionInput({ fields: {} }), options),
-      error => error instanceof JiraError
-        && error.failure.kind === "field_validation"
-        && error.failure.source === "local_preflight"
-        && error.failure.fieldErrors?.comment === "A new comment is required for this transition.",
+      Effect.runPromise(client().transitionIssue(transitionInput({ fields: {} }), options)),
+      (error) =>
+        error instanceof JiraError &&
+        error.failure.kind === "field_validation" &&
+        error.failure.source === "local_preflight" &&
+        error.failure.fieldErrors?.comment === "A new comment is required for this transition.",
     );
     assert.equal(issueReadsWithoutComment, 1);
     assert.equal(postCount, 0);
@@ -776,14 +961,14 @@ test("transition status mismatches and lost POST outcomes remain unknown with ob
   });
   try {
     const jira = client();
-    const mismatch = await jira.transitionIssue(transitionInput({ fields: {} }), options);
+    const mismatch = await Effect.runPromise(jira.transitionIssue(transitionInput({ fields: {} }), options));
     assert.equal(mismatch.data.outcome, "unknown");
     assert.equal(mismatch.data.transitionId, "31");
     assert.equal(mismatch.data.after?.status?.id, "3");
 
     postMode = "lost";
     issueReads = 0;
-    const lost = await jira.transitionIssue(transitionInput({ fields: {} }), options);
+    const lost = await Effect.runPromise(jira.transitionIssue(transitionInput({ fields: {} }), options));
     assert.equal(lost.data.outcome, "unknown");
     assert.equal(lost.data.transitionId, "31");
     assert.equal(lost.data.after?.status?.id, "3");
@@ -796,13 +981,11 @@ test("transition status mismatches and lost POST outcomes remain unknown with ob
 test("a transition POST timeout after dispatch returns an unknown mutation receipt", async () => {
   const controller = new AbortController();
   let postCount = 0;
-  let issueReads = 0;
   const restore = replaceFetch(async (url, init) => {
     if (url.pathname === `/jira/rest/api/2/issue/${issueKey}/transitions` && init.method === "GET") {
       return json(transitions({}));
     }
     if (url.pathname === `/jira/rest/api/2/issue/${issueKey}`) {
-      issueReads += 1;
       return json(issueSnapshot(oldUpdated, "3"));
     }
     if (url.pathname === `/jira/rest/api/2/issue/${issueKey}/transitions` && init.method === "POST") {
@@ -815,7 +998,9 @@ test("a transition POST timeout after dispatch returns an unknown mutation recei
     return json({});
   });
   try {
-    const result = await client().transitionIssue(transitionInput({ fields: {} }), { signal: controller.signal });
+    const result = await Effect.runPromise(
+      client().transitionIssue(transitionInput({ fields: {} }), { signal: controller.signal }),
+    );
     assert.equal(result.data.outcome, "unknown");
     assert.equal(result.data.transitionId, "31");
     assert.equal(result.data.after, null);
@@ -850,10 +1035,15 @@ test("an older identical comment is not attributed to a transition", async () =>
     return json({});
   });
   try {
-    const result = await client().transitionIssue(transitionInput({
-      fields: {},
-      comment: { body },
-    }), options);
+    const result = await Effect.runPromise(
+      client().transitionIssue(
+        transitionInput({
+          fields: {},
+          comment: { body },
+        }),
+        options,
+      ),
+    );
     assert.equal(postCount, 1);
     assert.equal(commentReads, 2);
     assert.equal(result.data.after?.status?.id, "5");

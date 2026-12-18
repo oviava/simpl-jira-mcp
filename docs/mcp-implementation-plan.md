@@ -24,16 +24,16 @@ The server uses one person's token per local process. Shared hosting, multiple u
 
 ## Stack and release verification
 
-| Component | Proposed choice | Basis |
-| --- | --- | --- |
-| Language/compiler | TypeScript 7.0.2 | Microsoft released TypeScript 7 on 8 July 2026. [Release announcement](https://devblogs.microsoft.com/typescript/announcing-typescript-7-0/). |
-| Runtime | Node.js 24 LTS, ESM | Node 24 is LTS on the investigation date. [Node release schedule](https://nodejs.org/en/about/previous-releases). |
-| MCP server | `@modelcontextprotocol/server` 2.2.0 | SDK v2 is the stable line for MCP 2026-07-28. [SDK repository](https://github.com/modelcontextprotocol/typescript-sdk). |
-| MCP test client | `@modelcontextprotocol/client` 2.2.0 | The SDK publishes separate server and client packages. [Package documentation](https://ts.sdk.modelcontextprotocol.io/v2/get-started/packages.html). |
-| Validation | Zod 4.6.5 | The SDK accepts Standard Schema; Zod keeps input schemas and inferred types together. [SDK introduction](https://ts.sdk.modelcontextprotocol.io/v2/). |
-| HTTP calls | Node's built-in `fetch` and `AbortController` | Only the selected Jira operations need a client. |
-| Build/test | `tsc` to JavaScript; `node --test` on built test files | Avoid adding a runtime transpiler or a compiler-API dependency. |
-| Package manager | npm and a checked-in lockfile | Pin the tested dependency versions. |
+| Component         | Proposed choice                                        | Basis                                                                                                                                                 |
+| ----------------- | ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Language/compiler | TypeScript 7.0.2                                       | Microsoft released TypeScript 7 on 8 July 2026. [Release announcement](https://devblogs.microsoft.com/typescript/announcing-typescript-7-0/).         |
+| Runtime           | Node.js 24 LTS, ESM                                    | Node 24 is LTS on the investigation date. [Node release schedule](https://nodejs.org/en/about/previous-releases).                                     |
+| MCP server        | `@modelcontextprotocol/server` 2.2.0                   | SDK v2 is the stable line for MCP 2026-07-28. [SDK repository](https://github.com/modelcontextprotocol/typescript-sdk).                               |
+| MCP test client   | `@modelcontextprotocol/client` 2.2.0                   | The SDK publishes separate server and client packages. [Package documentation](https://ts.sdk.modelcontextprotocol.io/v2/get-started/packages.html).  |
+| Validation        | Zod 4.6.5                                              | The SDK accepts Standard Schema; Zod keeps input schemas and inferred types together. [SDK introduction](https://ts.sdk.modelcontextprotocol.io/v2/). |
+| HTTP calls        | Node's built-in `fetch` and `AbortController`          | Only the selected Jira operations need a client.                                                                                                      |
+| Build/test        | `tsc` to JavaScript; `node --test` on built test files | Avoid adding a runtime transpiler or a compiler-API dependency.                                                                                       |
+| Package manager   | npm and a checked-in lockfile                          | Pin the tested dependency versions.                                                                                                                   |
 
 TypeScript 7.0 does not provide the old programmatic compiler API. That matters for tools which embed the compiler, not for this server's HTTP and MCP handlers. Add lint tooling only after checking its TypeScript 7 support. The initial build does not need a TypeScript 6 compatibility package.
 
@@ -55,17 +55,17 @@ Write diagnostics to stderr. Stdout contains MCP messages only. Forward cancella
 
 These tools form the first useful release. All are read-only and use the endpoints verified in discovery. Parameters below are the public contract sketch, not TypeScript declarations. Unless stated otherwise, a list request defaults to 20 items and accepts at most 100.
 
-| Tool | Inputs | Result and Jira mapping |
-| --- | --- | --- |
-| `jira_get_access` | Optional `projectKey` or `issueKey`, mutually exclusive | Current user summary, server version, and permissions with explicit scope. `/myself`, `/serverInfo`, `/mypermissions`. Omit email by default. |
-| `jira_list_projects` | Optional project key filter | Visible project IDs, keys, names, and types from `/project`. |
-| `jira_get_project` | `projectKey` | Project details, issue types, components, and versions from the project endpoints. Bound large collections and report truncation. |
-| `jira_list_fields` | Optional text filter and `customOnly` | IDs, names, and schemas from `/field`; pagination over the catalog in server memory. Duplicate names remain distinct. |
-| `jira_search_issues` | `jql`, optional `fields`, `startAt`, `maxResults` | Selected issue summaries and paging data from `/search`. Default fields exclude comments and full histories. |
-| `jira_get_issue` | `issueKey`, optional `fields`, `includeChangelog=false` | Issue fields, link metadata, browse URL, and `updated`. Custom fields preserve their IDs and values. Changelog includes available completeness information. |
-| `jira_list_comments` | `issueKey`, `startAt`, `maxResults` | Comment IDs, text, author summary, timestamps, and page metadata from `/comment`. |
-| `jira_list_remote_links` | `issueKey` | Link titles and URLs from `/remotelink`. Empty list is a valid success. Do not fetch remote URLs automatically. |
-| `jira_list_transitions` | `issueKey` | Transition IDs, names, target statuses, required fields, and allowed values from `/transitions?expand=transitions.fields`. |
+| Tool                     | Inputs                                                  | Result and Jira mapping                                                                                                                                     |
+| ------------------------ | ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `jira_get_access`        | Optional `projectKey` or `issueKey`, mutually exclusive | Current user summary, server version, and permissions with explicit scope. `/myself`, `/serverInfo`, `/mypermissions`. Omit email by default.               |
+| `jira_list_projects`     | Optional project key filter                             | Visible project IDs, keys, names, and types from `/project`.                                                                                                |
+| `jira_get_project`       | `projectKey`                                            | Project details, issue types, components, and versions from the project endpoints. Bound large collections and report truncation.                           |
+| `jira_list_fields`       | Optional text filter and `customOnly`                   | IDs, names, and schemas from `/field`; pagination over the catalog in server memory. Duplicate names remain distinct.                                       |
+| `jira_search_issues`     | `jql`, optional `fields`, `startAt`, `maxResults`       | Selected issue summaries and paging data from `/search`. Default fields exclude comments and full histories.                                                |
+| `jira_get_issue`         | `issueKey`, optional `fields`, `includeChangelog=false` | Issue fields, link metadata, browse URL, and `updated`. Custom fields preserve their IDs and values. Changelog includes available completeness information. |
+| `jira_list_comments`     | `issueKey`, `startAt`, `maxResults`                     | Comment IDs, text, author summary, timestamps, and page metadata from `/comment`.                                                                           |
+| `jira_list_remote_links` | `issueKey`                                              | Link titles and URLs from `/remotelink`. Empty list is a valid success. Do not fetch remote URLs automatically.                                             |
+| `jira_list_transitions`  | `issueKey`                                              | Transition IDs, names, target statuses, required fields, and allowed values from `/transitions?expand=transitions.fields`.                                  |
 
 Example client workflow: search `project = SIMPL ORDER BY updated DESC`, select a returned key, call `jira_get_issue`, then fetch the next comment page if needed. The server reports Jira data; the model performs the summary. No LLM API belongs inside this MCP server.
 
@@ -77,14 +77,14 @@ Use `readOnlyHint=true`, `destructiveHint=false`, `idempotentHint=true`, and `op
 
 The verified read groups below are implemented and covered by synthetic Jira responses. Live Jira acceptance remains outstanding.
 
-| Group | Proposed tools | Reason and prerequisites |
-| --- | --- | --- |
-| Agile reads | Implemented: `jira_list_boards`, `jira_get_board`, `jira_list_board_issues`, `jira_list_sprints` | Board and sprint APIs succeeded. Preserve Agile `isLast` semantics and do not assume every board supports sprints. |
-| Write preparation | Implemented: `jira_get_create_metadata`, `jira_get_edit_metadata`, `jira_find_assignable_users` | Needed to supply mandatory custom fields and avoid invalid updates. Read all metadata pages needed for the chosen issue type. |
-| Basic writes | Opt-in: `jira_create_issue`, `jira_update_issue`, `jira_add_comment`, `jira_assign_issue`, `jira_transition_issue` | Read current metadata, submit once, and read back the effect. Issue-link writes remain deferred. |
-| Additional reads | Implemented: `jira_list_worklogs`, `jira_list_favourite_filters`, `jira_list_dashboards` | Endpoints responded successfully but are not required for the first issue-research workflow. |
-| Attachment reads | Metadata implemented: `jira_list_attachments`; byte reader implemented but unadvertised: `jira_read_attachment` | Synthetic checks cover same-origin URLs under the configured installation path, manual redirects, an allowlisted MIME set, signatures, UTF-8, and the 128 KiB limit. Verify the live content route and access behavior before advertising it. |
-| Additional writes | Attachment upload and worklog create/update | Defer until there is a use case and a tested payload contract. The instance advertises a 10 MiB upload limit. |
+| Group             | Proposed tools                                                                                                     | Reason and prerequisites                                                                                                                                                                                                                      |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Agile reads       | Implemented: `jira_list_boards`, `jira_get_board`, `jira_list_board_issues`, `jira_list_sprints`                   | Board and sprint APIs succeeded. Preserve Agile `isLast` semantics and do not assume every board supports sprints.                                                                                                                            |
+| Write preparation | Implemented: `jira_get_create_metadata`, `jira_get_edit_metadata`, `jira_find_assignable_users`                    | Needed to supply mandatory custom fields and avoid invalid updates. Read all metadata pages needed for the chosen issue type.                                                                                                                 |
+| Basic writes      | Opt-in: `jira_create_issue`, `jira_update_issue`, `jira_add_comment`, `jira_assign_issue`, `jira_transition_issue` | Read current metadata, submit once, and read back the effect. Issue-link writes remain deferred.                                                                                                                                              |
+| Additional reads  | Implemented: `jira_list_worklogs`, `jira_list_favourite_filters`, `jira_list_dashboards`                           | Endpoints responded successfully but are not required for the first issue-research workflow.                                                                                                                                                  |
+| Attachment reads  | Metadata implemented: `jira_list_attachments`; byte reader implemented but unadvertised: `jira_read_attachment`    | Synthetic checks cover same-origin URLs under the configured installation path, manual redirects, an allowlisted MIME set, signatures, UTF-8, and the 128 KiB limit. Verify the live content route and access behavior before advertising it. |
+| Additional writes | Attachment upload and worklog create/update                                                                        | Defer until there is a use case and a tested payload contract. The instance advertises a 10 MiB upload limit.                                                                                                                                 |
 
 Do not initially expose issue deletion, bulk change, global administration, project configuration, sprint management, webhooks, Service Management, or plugin-specific operations. Some deletion permissions exist, but those operations are unnecessary for the intended issue workflow. Sprint management and administration are denied, and the remaining product APIs are unverified.
 
@@ -149,13 +149,13 @@ A required `expectedUpdated` timestamp detects stale edits before dispatch, but 
 
 ## Delivery milestones and acceptance criteria
 
-| Milestone | Work | Evidence required to finish |
-| --- | --- | --- |
-| 0. Resolve the toolchain | **Implemented.** Exact SDK, client, TypeScript, and Zod versions are locked; the strict build passes. | The official client exercised modern and legacy stdio paths with private cache metadata. Node 24 and the intended host remain unverified. |
-| 1. Deliver issue research | **Implemented with synthetic Jira.** The nine initial tools and issue-field recovery are registered. | Fake-Jira tests and both official-client stdio paths pass. The live SIMPL/token workflow remains unverified. |
-| 2. Add Agile reads | **Implemented with synthetic Jira.** Board, board-detail, board-issue, and Scrum-sprint reads are registered. | Fake Jira coverage verifies configuration mapping, `isLast=false`, and the Kanban sprint error. Live Kanban and Scrum reads remain unverified. |
-| 3. Add optional writes | **Implemented and verified.** Five opt-in operations; metadata preparation remains available in read-only mode. | All operations were exercised on the four authorized test issues. Unknown effects remain explicit and mutations are not retried. See the acceptance evidence. |
-| 4. Package the local server | Setup documentation and environment configuration are implemented. | Pack and install a release artifact in a clean directory, then run it with the intended MCP host and a real Jira issue-research workflow. |
+| Milestone                   | Work                                                                                                            | Evidence required to finish                                                                                                                                   |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0. Resolve the toolchain    | **Implemented.** Exact SDK, client, TypeScript, and Zod versions are locked; the strict build passes.           | The official client exercised modern and legacy stdio paths with private cache metadata. Node 24 and the intended host remain unverified.                     |
+| 1. Deliver issue research   | **Implemented with synthetic Jira.** The nine initial tools and issue-field recovery are registered.            | Fake-Jira tests and both official-client stdio paths pass. The live SIMPL/token workflow remains unverified.                                                  |
+| 2. Add Agile reads          | **Implemented with synthetic Jira.** Board, board-detail, board-issue, and Scrum-sprint reads are registered.   | Fake Jira coverage verifies configuration mapping, `isLast=false`, and the Kanban sprint error. Live Kanban and Scrum reads remain unverified.                |
+| 3. Add optional writes      | **Implemented and verified.** Five opt-in operations; metadata preparation remains available in read-only mode. | All operations were exercised on the four authorized test issues. Unknown effects remain explicit and mutations are not retried. See the acceptance evidence. |
+| 4. Package the local server | Setup documentation and environment configuration are implemented.                                              | Pack and install a release artifact in a clean directory, then run it with the intended MCP host and a real Jira issue-research workflow.                     |
 
 Tests must exercise the public behavior. A fake Jira endpoint should return realistic paginated JSON, 400/401/403/404/429/503 errors, redirects, oversized bodies, malformed JSON, and delayed responses. Assert the actual MCP results and emitted HTTP requests. Use representative synthetic fixtures; do not copy live user identities or issue bodies into tests.
 
